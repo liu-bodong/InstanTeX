@@ -1,0 +1,40 @@
+% Paragraph building, ligatures, kerning, hyphenation and line breaking.
+\showboxdepth=10000 \showboxbreadth=10000
+\output={\showbox255 \plainoutput}
+\tracingparagraphs=1 \tracingonline=0
+\hsize=4in \parindent=20pt
+The difficult office affliction of the fluffy waffle shuffled efficiently
+through the officially sanctioned fjords. ``Quotation'' marks---and dashes--work
+with ligatures; AVAVA To Ty We Wa yo. Characterization internationalization
+incomprehensibilities antidisestablishmentarianism supercalifragilistic
+unbelievably extraordinary hyphenation possibilities.
+
+\noindent A second paragraph, not indented, with an explicit\-discretionary and
+some {\it italic text\/} and {\bf bold face} and {\sl slanted} and {\tt typewriter
+text} mixed in. Here is \hbox{an unbreakable box} and a \kern 3pt kern and a
+\hskip 10pt plus 5pt minus 2pt glue item. The quick brown fox jumps over the lazy
+dog again and again until the line breaking algorithm has had plenty to chew on.
+
+\leftskip=1em \rightskip=0pt plus 2em \parfillskip=0pt
+Ragged right text is produced by stretchable right skip glue, which allows lines to be
+short without penalty; this paragraph tests that the right skip and left skip
+glue are inserted correctly into every line of the paragraph and that the
+last line obeys the paragraph fill skip setting of zero.
+\par
+\leftskip=0pt \rightskip=0pt \parfillskip=0pt plus 1fil
+\hangindent=3em \hangafter=-2 Hanging indentation applies to the first two lines here,
+which are narrower than the rest, so the line widths change between the second
+and third lines of the paragraph, testing the line width computation in the
+line breaking algorithm with hanging indentation that is positive.
+
+\parshape 3 0pt 4in 1em 3in 2em 2in A paragraph shape gives each line its own
+indentation and width: the first is full width, the second is indented by one em
+and is three inches wide, and the remaining lines are two inches wide and indented
+by two ems from the left margin, which exercises the par shape code path.
+
+\looseness=1 Looseness asks for one more line than optimal if possible, so this
+paragraph should come out one line longer than it otherwise would, given enough
+stretchability in the interword glue to make it feasible to do so.
+
+\showlists
+\bye

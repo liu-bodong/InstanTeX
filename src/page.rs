@@ -1,0 +1,953 @@
+//! Breaking vertical lists into pages, the page builder and \shipout
+//! (tex.web §967–§1028, §638–§640).
+
+use crate::arith::*;
+use crate::cmd::*;
+use crate::engine::Engine;
+use crate::eqtb::{dimen, glue, int, toks, Slot, Value, COUNT_BASE, SCALED_BASE, SKIP_BASE};
+use crate::input::{BACKED_UP, OUTPUT_TEXT};
+use crate::input::InputLevel;
+use crate::maincontrol::{ADDITIONAL, EXACTLY};
+use crate::node::*;
+use std::collections::VecDeque;
+
+pub const EMPTY: u8 = 0;
+pub const INSERTS_ONLY: u8 = 1;
+pub const BOX_THERE: u8 = 2;
+const DEPLORABLE: i32 = 100000;
+
+#[derive(Clone, Debug)]
+pub struct PageIns {
+    pub n: u16,
+    pub split_up: bool,
+    pub height: Scaled,
+    pub broken_ptr: Option<usize>,
+    pub broken_ins: usize,
+    pub last_ins_ptr: usize,
+    pub best_ins_ptr: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PageState {
+    pub contents: u8,
+    /// The current page (TeX's list from `page_head` to `page_tail`).
+    pub list: Vec<Node>,
+    /// page_goal, page_total, stretch (4 orders), page_shrink, page_depth
+    pub so_far: [Scaled; 8],
+    pub max_depth: Scaled,
+    /// Index into `list` of the best break so far; `list.len()` means the node
+    /// being contributed.
+    pub best_break: Option<usize>,
+    pub least_cost: i32,
+    pub best_size: Scaled,
+    pub last_glue: Option<Glue>,
+    pub last_penalty: i32,
+    pub last_kern: Scaled,
+    pub ins: Vec<PageIns>,
+    pub best_height_plus_depth: Scaled,
+}
+
+impl PageState {
+    pub fn new() -> PageState {
+        PageState { least_cost: AWFUL_BAD, ..PageState::default() }
+    }
+}
+
+/// A page handed to the back end, with the geometry in force at \shipout time.
+#[derive(Clone, Debug)]
+pub struct ShippedPage {
+    pub b: Box<Node>,
+    pub page_width: Scaled,
+    pub page_height: Scaled,
+    pub h_offset: Scaled,
+    pub v_offset: Scaled,
+}
+
+fn x_over_n(x: Scaled, n: i32) -> Scaled {
+    let mut err = false;
+    crate::arith::x_over_n(x, n, &mut err).0
+}
+
+impl Engine {
+    fn contrib(&mut self) -> &mut Vec<Node> {
+        if self.nest.is_empty() {
+            &mut self.cur_list.list
+        } else {
+            &mut self.nest[0].list
+        }
+    }
+
+    pub fn prune_page_top(&mut self, list: Vec<Node>, split_top_skip: Glue) -> Vec<Node> {
+        let mut out = Vec::with_capacity(list.len() + 1);
+        let mut it = list.into_iter();
+        while let Some(p) = it.next() {
+            match &p {
+                Node::HList(_) | Node::VList(_) | Node::Rule { .. } => {
+                    let h = match &p {
+                        Node::HList(b) | Node::VList(b) => b.height,
+                        Node::Rule { height, .. } => *height,
+                        _ => 0,
+                    };
+                    let mut g = split_top_skip;
+                    g.width = if g.width > h { g.width - h } else { 0 };
+                    out.push(Node::new_param_glue(g, glue::SPLIT_TOP_SKIP));
+                    out.push(p);
+                    out.extend(it);
+                    return out;
+                }
+                Node::Whatsit(_) | Node::Mark { .. } | Node::Ins { .. } => out.push(p),
+                Node::Glue { .. } | Node::Kern { .. } | Node::Penalty(_) => {}
+                _ => panic!("This can't happen (pruning)"),
+            }
+        }
+        out
+    }
+
+    /// TeX's `vert_break` (§970). Returns the index of the best break, or None for the end.
+    pub fn vert_break(&mut self, list: &mut [Node], h: Scaled, d: Scaled) -> Option<usize> {
+        let mut prev_p: Option<usize> = None;
+        let mut least_cost = AWFUL_BAD;
+        let mut ah = [0 as Scaled; 7];
+        let mut prev_dp: Scaled = 0;
+        let mut best_place = None;
+        let mut p = 0usize;
+        loop {
+            let pi: i32;
+            let mut update_heights = false;
+            let mut legal = true;
+            if p >= list.len() {
+                pi = EJECT_PENALTY;
+            } else {
+                match &list[p] {
+                    Node::HList(b) | Node::VList(b) => {
+                        ah[1] += prev_dp + b.height;
+                        prev_dp = b.depth;
+                        pi = 0;
+                        legal = false;
+                    }
+                    Node::Rule { height, depth, .. } => {
+                        ah[1] += prev_dp + *height;
+                        prev_dp = *depth;
+                        pi = 0;
+                        legal = false;
+                    }
+                    Node::Whatsit(_) | Node::Mark { .. } | Node::Ins { .. } => {
+                        pi = 0;
+                        legal = false;
+                    }
+                    Node::Glue { .. } => {
+                        let pb = prev_p.map_or(false, |q| list[q].precedes_break());
+                        if pb {
+                            pi = 0;
+                        } else {
+                            pi = 0;
+                            legal = false;
+                            update_heights = true;
+                        }
+                    }
+                    Node::Kern { .. } => {
+                        let t_glue = matches!(list.get(p + 1), Some(Node::Glue { .. }));
+                        pi = 0;
+                        if !t_glue {
+                            legal = false;
+                            update_heights = true;
+                        }
+                    }
+                    Node::Penalty(v) => pi = *v,
+                    _ => panic!("This can't happen (vertbreak)"),
+                }
+            }
+            if legal {
+                // §974
+                if pi < INF_PENALTY {
+                    let cur_height = ah[1];
+                    let mut b = if cur_height < h {
+                        if ah[3] != 0 || ah[4] != 0 || ah[5] != 0 {
+                            0
+                        } else {
+                            badness(h - cur_height, ah[2])
+                        }
+                    } else if cur_height - h > ah[6] {
+                        AWFUL_BAD
+                    } else {
+                        badness(cur_height - h, ah[6])
+                    };
+                    if b < AWFUL_BAD {
+                        if pi <= EJECT_PENALTY {
+                            b = pi;
+                        } else if b < INF_BAD {
+                            b += pi;
+                        } else {
+                            b = DEPLORABLE;
+                        }
+                    }
+                    if b <= least_cost {
+                        best_place = if p >= list.len() { None } else { Some(p) };
+                        least_cost = b;
+                        self.page.best_height_plus_depth = cur_height + prev_dp;
+                    }
+                    if b == AWFUL_BAD || pi <= EJECT_PENALTY {
+                        return best_place;
+                    }
+                }
+                if matches!(list[p], Node::Glue { .. } | Node::Kern { .. }) {
+                    update_heights = true;
+                }
+            }
+            if update_heights {
+                // §976
+                let w = match &mut list[p] {
+                    Node::Kern { width, .. } => *width,
+                    Node::Glue { glue: g, .. } => {
+                        ah[2 + g.stretch_order as usize] += g.stretch;
+                        ah[6] += g.shrink;
+                        if g.shrink_order != NORMAL && g.shrink != 0 {
+                            g.shrink_order = NORMAL;
+                            let w = g.width;
+                            self.print_err("Infinite glue shrinkage found in box being split");
+                            self.error();
+                            w
+                        } else {
+                            g.width
+                        }
+                    }
+                    _ => 0,
+                };
+                ah[1] += prev_dp + w;
+                prev_dp = 0;
+            }
+            // not_found:
+            if prev_dp > d {
+                ah[1] += prev_dp - d;
+                prev_dp = d;
+            }
+            prev_p = Some(p);
+            p += 1;
+        }
+    }
+
+    /// TeX's `vsplit` (§977).
+    pub fn vsplit(&mut self, n: usize, h: Scaled) -> Option<Node> {
+        self.cur_mark[3] = None;
+        self.cur_mark[4] = None;
+        let v = self.eq.boxes[n].take()?;
+        let mut v = match *v {
+            Node::VList(b) => b,
+            other => {
+                self.eq.boxes[n] = Some(Box::new(other));
+                self.print_err("");
+                self.print_esc("vsplit");
+                self.print(" needs a ");
+                self.print_esc("vbox");
+                self.error();
+                return None;
+            }
+        };
+        let smd = self.eq.dimen[dimen::SPLIT_MAX_DEPTH];
+        let mut list = std::mem::take(&mut v.list);
+        let q = self.vert_break(&mut list, h, smd);
+        let k = q.unwrap_or(list.len());
+        let rest = list.split_off(k);
+        for p in &list {
+            if let Node::Mark { toks } = p {
+                if self.cur_mark[3].is_none() {
+                    self.cur_mark[3] = Some(toks.clone());
+                }
+                self.cur_mark[4] = Some(toks.clone());
+            }
+        }
+        let sts = self.eq.glue[glue::SPLIT_TOP_SKIP];
+        let rest = self.prune_page_top(rest, sts);
+        if rest.is_empty() {
+            self.eq.boxes[n] = None;
+        } else {
+            let b = self.vpack(rest, 0, ADDITIONAL);
+            self.eq.boxes[n] = Some(Box::new(Node::VList(Box::new(b))));
+        }
+        let b = self.vpackage(list, h, EXACTLY, smd);
+        Some(Node::VList(Box::new(b)))
+    }
+
+    fn print_totals(&mut self) {
+        let s = self.page.so_far;
+        self.print_scaled(s[1]);
+        for (i, u) in [(2, ""), (3, "fil"), (4, "fill"), (5, "filll")] {
+            if s[i] != 0 {
+                self.print(" plus ");
+                self.print_scaled(s[i]);
+                self.print(u);
+            }
+        }
+        if s[6] != 0 {
+            self.print(" minus ");
+            self.print_scaled(s[6]);
+        }
+    }
+
+    /// "Show the status of the current page" (§986), used by \showlists.
+    pub fn show_page_status(&mut self) {
+        if !self.page.list.is_empty() {
+            self.print_nl("### current page:");
+            if self.output_active {
+                self.print(" (held over for next output)");
+            }
+            let l = self.page.list.clone();
+            self.show_box_list(&l);
+            if self.page.contents > EMPTY {
+                self.print_nl("total height ");
+                self.print_totals();
+                self.print_nl(" goal height ");
+                self.print_scaled(self.page.so_far[0]);
+                let ins = self.page.ins.clone();
+                for r in ins {
+                    self.print_ln();
+                    self.print_esc("insert");
+                    let t = r.n as usize;
+                    self.print_int(t as i64);
+                    self.print(" adds ");
+                    let c = self.eq.int[COUNT_BASE + t];
+                    let v = if c == 1000 { r.height } else { x_over_n(r.height, 1000) * c };
+                    self.print_scaled(v);
+                    if r.split_up {
+                        let mut cnt = 0;
+                        for q in self.page.list[..=r.broken_ins.min(self.page.list.len().saturating_sub(1))].iter() {
+                            if matches!(q, Node::Ins { number, .. } if *number == r.n) {
+                                cnt += 1;
+                            }
+                        }
+                        self.print(", #");
+                        self.print_int(cnt);
+                        self.print(" might split");
+                    }
+                }
+            }
+        }
+    }
+
+    fn freeze_page_specs(&mut self, s: u8) {
+        self.page.contents = s;
+        self.page.so_far[0] = self.eq.dimen[dimen::VSIZE];
+        self.page.max_depth = self.eq.dimen[dimen::MAX_DEPTH];
+        self.page.so_far[7] = 0;
+        for i in 1..=6 {
+            self.page.so_far[i] = 0;
+        }
+        self.page.least_cost = AWFUL_BAD;
+        if self.eq.int[int::TRACING_PAGES] > 0 {
+            let old = self.begin_diagnostic();
+            self.print_nl("%% goal height=");
+            self.print_scaled(self.page.so_far[0]);
+            self.print(", max depth=");
+            self.print_scaled(self.page.max_depth);
+            self.end_diagnostic(false, old);
+        }
+    }
+
+    fn box_error(&mut self, n: usize) {
+        self.error();
+        let old = self.begin_diagnostic();
+        self.print_nl("The following box has been deleted:");
+        if let Some(b) = self.eq.boxes[n].take() {
+            self.show_box(&b);
+        }
+        self.end_diagnostic(true, old);
+    }
+
+    fn ensure_vbox(&mut self, n: usize) {
+        if matches!(self.eq.boxes[n].as_deref(), Some(Node::HList(_))) {
+            self.print_err("Insertions can only be added to a vbox");
+            self.box_error(n);
+        }
+    }
+
+    /// TeX's `build_page` (§994).
+    pub fn build_page(&mut self) {
+        if self.contrib().is_empty() || self.output_active {
+            return;
+        }
+        let mut contrib: VecDeque<Node> = std::mem::take(self.contrib()).into();
+        'outer: while let Some(p) = contrib.front() {
+            // §996
+            self.page.last_glue = None;
+            self.page.last_penalty = 0;
+            self.page.last_kern = 0;
+            match p {
+                Node::Glue { glue: g, .. } => self.page.last_glue = Some(*g),
+                Node::Penalty(v) => self.page.last_penalty = *v,
+                Node::Kern { width, .. } => self.page.last_kern = *width,
+                _ => {}
+            }
+            // §1000
+            enum Act {
+                Done1,
+                Contribute,
+                UpdateHeights,
+                Break(i32),
+            }
+            let contents = self.page.contents;
+            let act = match p {
+                Node::HList(_) | Node::VList(_) | Node::Rule { .. } => {
+                    let (h, d) = crate::pack::node_hd(p);
+                    if contents < BOX_THERE {
+                        // §1001
+                        if contents == EMPTY {
+                            self.freeze_page_specs(BOX_THERE);
+                        } else {
+                            self.page.contents = BOX_THERE;
+                        }
+                        let mut g = self.eq.glue[glue::TOP_SKIP];
+                        g.width = if g.width > h { g.width - h } else { 0 };
+                        contrib.push_front(Node::new_param_glue(g, glue::TOP_SKIP));
+                        continue 'outer;
+                    }
+                    self.page.so_far[1] += self.page.so_far[7] + h;
+                    self.page.so_far[7] = d;
+                    Act::Contribute
+                }
+                Node::Whatsit(_) => Act::Contribute,
+                Node::Glue { .. } => {
+                    if contents < BOX_THERE {
+                        Act::Done1
+                    } else if self.page.list.last().map_or(false, |t| t.precedes_break()) {
+                        Act::Break(0)
+                    } else {
+                        Act::UpdateHeights
+                    }
+                }
+                Node::Kern { .. } => {
+                    if contents < BOX_THERE {
+                        Act::Done1
+                    } else if contrib.len() == 1 {
+                        *self.contrib() = contrib.into();
+                        return;
+                    } else if matches!(contrib[1], Node::Glue { .. }) {
+                        Act::Break(0)
+                    } else {
+                        Act::UpdateHeights
+                    }
+                }
+                Node::Penalty(v) => {
+                    if contents < BOX_THERE {
+                        Act::Done1
+                    } else {
+                        Act::Break(*v)
+                    }
+                }
+                Node::Mark { .. } => Act::Contribute,
+                Node::Ins { .. } => {
+                    self.append_insertion(&mut contrib);
+                    Act::Contribute
+                }
+                _ => panic!("This can't happen (page)"),
+            };
+            let mut act = act;
+            if let Act::Break(pi) = act {
+                // §1005
+                if pi < INF_PENALTY {
+                    let s = self.page.so_far;
+                    let b = if s[1] < s[0] {
+                        if s[3] != 0 || s[4] != 0 || s[5] != 0 {
+                            0
+                        } else {
+                            badness(s[0] - s[1], s[2])
+                        }
+                    } else if s[1] - s[0] > s[6] {
+                        AWFUL_BAD
+                    } else {
+                        badness(s[1] - s[0], s[6])
+                    };
+                    let mut c = if b < AWFUL_BAD {
+                        if pi <= EJECT_PENALTY {
+                            pi
+                        } else if b < INF_BAD {
+                            b + pi + self.insert_penalties
+                        } else {
+                            DEPLORABLE
+                        }
+                    } else {
+                        b
+                    };
+                    if self.insert_penalties >= 10000 {
+                        c = AWFUL_BAD;
+                    }
+                    if self.eq.int[int::TRACING_PAGES] > 0 {
+                        let old = self.begin_diagnostic();
+                        self.print_nl("%");
+                        self.print(" t=");
+                        self.print_totals();
+                        self.print(" g=");
+                        self.print_scaled(self.page.so_far[0]);
+                        self.print(" b=");
+                        if b == AWFUL_BAD {
+                            self.print_char(b'*');
+                        } else {
+                            self.print_int(b as i64);
+                        }
+                        self.print(" p=");
+                        self.print_int(pi as i64);
+                        self.print(" c=");
+                        if c == AWFUL_BAD {
+                            self.print_char(b'*');
+                        } else {
+                            self.print_int(c as i64);
+                        }
+                        if c <= self.page.least_cost {
+                            self.print_char(b'#');
+                        }
+                        self.end_diagnostic(false, old);
+                    }
+                    if c <= self.page.least_cost {
+                        self.page.best_break = Some(self.page.list.len());
+                        self.page.best_size = self.page.so_far[0];
+                        self.page.least_cost = c;
+                        for r in self.page.ins.iter_mut() {
+                            r.best_ins_ptr = Some(r.last_ins_ptr);
+                        }
+                    }
+                    if c == AWFUL_BAD || pi <= EJECT_PENALTY {
+                        *self.contrib() = contrib.into();
+                        self.fire_up();
+                        if self.output_active {
+                            return;
+                        }
+                        contrib = std::mem::take(self.contrib()).into();
+                        continue 'outer;
+                    }
+                }
+                act = if matches!(contrib[0], Node::Glue { .. } | Node::Kern { .. }) { Act::UpdateHeights } else { Act::Contribute };
+            }
+            match act {
+                Act::Done1 => {
+                    contrib.pop_front();
+                    continue 'outer;
+                }
+                Act::UpdateHeights => {
+                    // §1004
+                    let w = match &mut contrib[0] {
+                        Node::Kern { width, .. } => *width,
+                        Node::Glue { glue: g, .. } => {
+                            self.page.so_far[2 + g.stretch_order as usize] += g.stretch;
+                            self.page.so_far[6] += g.shrink;
+                            let w = g.width;
+                            if g.shrink_order != NORMAL && g.shrink != 0 {
+                                g.shrink_order = NORMAL;
+                                self.print_err("Infinite glue shrinkage found on current page");
+                                self.error();
+                            }
+                            w
+                        }
+                        _ => 0,
+                    };
+                    self.page.so_far[1] += self.page.so_far[7] + w;
+                    self.page.so_far[7] = 0;
+                }
+                _ => {}
+            }
+            // contribute: §1003
+            if self.page.so_far[7] > self.page.max_depth {
+                self.page.so_far[1] += self.page.so_far[7] - self.page.max_depth;
+                self.page.so_far[7] = self.page.max_depth;
+            }
+            let p = contrib.pop_front().unwrap();
+            self.page.list.push(p);
+        }
+        *self.contrib() = Vec::new();
+    }
+
+    /// §1008: the node at the front of `contrib` is an insertion.
+    fn append_insertion(&mut self, contrib: &mut VecDeque<Node>) {
+        if self.page.contents == EMPTY {
+            self.freeze_page_specs(INSERTS_ONLY);
+        }
+        let (n, p_height, p_depth, float_cost) = match &contrib[0] {
+            Node::Ins { number, height, depth, float_cost, .. } => (*number, *height, *depth, *float_cost),
+            _ => unreachable!(),
+        };
+        let nn = n as usize;
+        let ri = match self.page.ins.iter().position(|r| r.n >= n) {
+            Some(i) if self.page.ins[i].n == n => i,
+            pos => {
+                // §1009
+                let i = pos.unwrap_or(self.page.ins.len());
+                self.ensure_vbox(nn);
+                let height = match self.eq.boxes[nn].as_deref() {
+                    Some(Node::HList(b)) | Some(Node::VList(b)) => b.height + b.depth,
+                    _ => 0,
+                };
+                self.page.ins.insert(i, PageIns { n, split_up: false, height, broken_ptr: None, broken_ins: 0, last_ins_ptr: 0, best_ins_ptr: None });
+                let q = self.eq.glue[SKIP_BASE + nn];
+                let c = self.eq.int[COUNT_BASE + nn];
+                let h = if c == 1000 { height } else { x_over_n(height, 1000) * c };
+                self.page.so_far[0] -= h + q.width;
+                self.page.so_far[2 + q.stretch_order as usize] += q.stretch;
+                self.page.so_far[6] += q.shrink;
+                if q.shrink_order != NORMAL && q.shrink != 0 {
+                    self.print_err("Infinite glue shrinkage inserted from ");
+                    self.print_esc("skip");
+                    self.print_int(nn as i64);
+                    self.error();
+                }
+                i
+            }
+        };
+        if self.page.ins[ri].split_up {
+            self.insert_penalties += float_cost;
+            return;
+        }
+        let here = self.page.list.len();
+        self.page.ins[ri].last_ins_ptr = here;
+        let s = self.page.so_far;
+        let delta = s[0] - s[1] - s[7] + s[6];
+        let c = self.eq.int[COUNT_BASE + nn];
+        let h = if c == 1000 { p_height } else { x_over_n(p_height, 1000) * c };
+        let dimen_n = self.eq.dimen[SCALED_BASE + nn];
+        if (h <= 0 || h <= delta) && p_height + self.page.ins[ri].height <= dimen_n {
+            self.page.so_far[0] -= h;
+            self.page.ins[ri].height += p_height;
+        } else {
+            // §1010
+            let mut w = if c <= 0 {
+                MAX_DIMEN
+            } else {
+                let mut w = s[0] - s[1] - s[7];
+                if c != 1000 {
+                    w = x_over_n(w, c) * 1000;
+                }
+                w
+            };
+            if w > dimen_n - self.page.ins[ri].height {
+                w = dimen_n - self.page.ins[ri].height;
+            }
+            let mut ilist = match &mut contrib[0] {
+                Node::Ins { list, .. } => std::mem::take(list),
+                _ => unreachable!(),
+            };
+            let q = self.vert_break(&mut ilist, w, p_depth);
+            let qpen = match q {
+                None => Some(EJECT_PENALTY),
+                Some(k) => match ilist[k] {
+                    Node::Penalty(v) => Some(v),
+                    _ => None,
+                },
+            };
+            if let Node::Ins { list, .. } = &mut contrib[0] {
+                *list = ilist;
+            }
+            self.page.ins[ri].height += self.page.best_height_plus_depth;
+            if self.eq.int[int::TRACING_PAGES] > 0 {
+                let old = self.begin_diagnostic();
+                self.print_nl("% split");
+                self.print_int(nn as i64);
+                self.print(" to ");
+                self.print_scaled(w);
+                self.print_char(b',');
+                self.print_scaled(self.page.best_height_plus_depth);
+                self.print(" p=");
+                match qpen {
+                    Some(v) => self.print_int(v as i64),
+                    None => self.print_char(b'0'),
+                }
+                self.end_diagnostic(false, old);
+            }
+            if c != 1000 {
+                self.page.best_height_plus_depth = x_over_n(self.page.best_height_plus_depth, 1000) * c;
+            }
+            self.page.so_far[0] -= self.page.best_height_plus_depth;
+            let r = &mut self.page.ins[ri];
+            r.split_up = true;
+            r.broken_ptr = q;
+            r.broken_ins = here;
+            if let Some(v) = qpen {
+                self.insert_penalties += v;
+            }
+        }
+    }
+
+    /// TeX's `fire_up` (§1012). The node being contributed is at the front of the
+    /// contribution list.
+    fn fire_up(&mut self) {
+        let len = self.page.list.len();
+        let best = self.page.best_break.unwrap_or(len);
+        // §1013
+        let mut op = INF_PENALTY;
+        if best == len {
+            if let Some(Node::Penalty(v)) = self.contrib().first_mut() {
+                op = *v;
+                *v = INF_PENALTY;
+            }
+        } else if let Node::Penalty(v) = &mut self.page.list[best] {
+            op = *v;
+            *v = INF_PENALTY;
+        }
+        self.eq_define(Slot::Int(int::OUTPUT_PENALTY), Value::Int(op), true);
+        if self.cur_mark[2].is_some() {
+            self.cur_mark[0] = self.cur_mark[2].clone();
+            self.cur_mark[1] = None;
+        }
+        // §1014
+        if self.eq.boxes[255].is_some() {
+            self.print_err("");
+            self.print_esc("box");
+            self.print("255 is not void");
+            self.box_error(255);
+        }
+        self.insert_penalties = 0;
+        let holding = self.eq.int[int::HOLDING_INSERTS] <= 0;
+        let mut ins = std::mem::take(&mut self.page.ins);
+        let mut queues: Vec<Option<Vec<Node>>> = vec![None; ins.len()];
+        if holding {
+            // §1018
+            for (k, r) in ins.iter().enumerate() {
+                if r.best_ins_ptr.is_some() {
+                    let n = r.n as usize;
+                    self.ensure_vbox(n);
+                    let l = match self.eq.boxes[n].take().map(|b| *b) {
+                        Some(Node::VList(b)) | Some(Node::HList(b)) => b.list,
+                        _ => Vec::new(),
+                    };
+                    queues[k] = Some(l);
+                }
+            }
+        }
+        let mut page = std::mem::take(&mut self.page.list);
+        let after = page.split_off(best.min(page.len()));
+        let mut new_page = Vec::with_capacity(page.len());
+        let mut held: Vec<Node> = Vec::new();
+        for (i, mut p) in page.into_iter().enumerate() {
+            match &mut p {
+                Node::Ins { number, list, height, split_top, .. } if holding => {
+                    // §1020
+                    let k = ins.iter().position(|r| r.n == *number).unwrap();
+                    let mut wait;
+                    if ins[k].best_ins_ptr.is_none() {
+                        wait = true;
+                    } else {
+                        wait = false;
+                        let mut l = std::mem::take(list);
+                        if ins[k].best_ins_ptr == Some(i) {
+                            // §1021
+                            if ins[k].split_up && ins[k].broken_ins == i {
+                                if let Some(bp) = ins[k].broken_ptr {
+                                    let rest = l.split_off(bp.min(l.len()));
+                                    let rem = self.prune_page_top(rest, *split_top);
+                                    if !rem.is_empty() {
+                                        let b = self.vpack(rem, 0, ADDITIONAL);
+                                        *height = b.height + b.depth;
+                                        *list = b.list;
+                                        wait = true;
+                                    }
+                                }
+                            }
+                            ins[k].best_ins_ptr = None;
+                            let q = queues[k].as_mut().unwrap();
+                            q.append(&mut l);
+                            let ql = std::mem::take(q);
+                            let b = self.vpack(ql, 0, ADDITIONAL);
+                            self.eq.boxes[*number as usize] = Some(Box::new(Node::VList(Box::new(b))));
+                        } else {
+                            queues[k].as_mut().unwrap().append(&mut l);
+                        }
+                    }
+                    if wait {
+                        held.push(p);
+                        self.insert_penalties += 1;
+                    }
+                }
+                Node::Mark { toks } => {
+                    if self.cur_mark[1].is_none() {
+                        self.cur_mark[1] = Some(toks.clone());
+                    }
+                    self.cur_mark[2] = Some(toks.clone());
+                    new_page.push(p);
+                }
+                _ => new_page.push(p),
+            }
+        }
+        // §1017
+        if !after.is_empty() {
+            let c = self.contrib();
+            let mut v = after;
+            v.append(c);
+            *c = v;
+        }
+        let save_vbadness = self.eq.int[int::VBADNESS];
+        let save_vfuzz = self.eq.dimen[dimen::VFUZZ];
+        self.eq.int[int::VBADNESS] = INF_BAD;
+        self.eq.dimen[dimen::VFUZZ] = MAX_DIMEN;
+        let (bs, md) = (self.page.best_size, self.page.max_depth);
+        let b = self.vpackage(new_page, bs, EXACTLY, md);
+        self.eq.int[int::VBADNESS] = save_vbadness;
+        self.eq.dimen[dimen::VFUZZ] = save_vfuzz;
+        self.eq.boxes[255] = Some(Box::new(Node::VList(Box::new(b))));
+        // §991 start a new current page
+        self.page.contents = EMPTY;
+        self.page.list = held;
+        self.page.last_glue = None;
+        self.page.last_penalty = 0;
+        self.page.last_kern = 0;
+        self.page.so_far[7] = 0;
+        self.page.max_depth = 0;
+        self.page.best_break = None;
+        ins.clear();
+        self.page.ins = ins;
+        if self.cur_mark[0].is_some() && self.cur_mark[1].is_none() {
+            self.cur_mark[1] = self.cur_mark[0].clone();
+        }
+        if let Some(out) = self.eq.toks[toks::OUTPUT_ROUTINE].clone() {
+            if self.dead_cycles >= self.eq.int[int::MAX_DEAD_CYCLES] {
+                self.print_err("Output loop---");
+                self.print_int(self.dead_cycles as i64);
+                self.print(" consecutive dead cycles");
+                self.error();
+            } else {
+                // §1025
+                self.output_active = true;
+                self.dead_cycles += 1;
+                self.push_nest();
+                self.cur_list.mode = -VMODE;
+                self.cur_list.prev_depth = IGNORE_DEPTH;
+                self.cur_list.mode_line = -self.line();
+                self.begin_token_list(out, OUTPUT_TEXT);
+                self.new_save_level(OUTPUT_GROUP);
+                self.normal_paragraph();
+                self.scan_left_brace();
+                return;
+            }
+        }
+        // §1023
+        if !self.page.list.is_empty() {
+            let held = std::mem::take(&mut self.page.list);
+            let c = self.contrib();
+            let mut v = held;
+            v.append(c);
+            *c = v;
+        }
+        if let Some(b) = self.eq.boxes[255].take() {
+            self.ship_out(*b);
+        }
+    }
+
+    /// §1100: resume the page builder after an output routine has come to an end.
+    pub fn resume_page_builder(&mut self) {
+        let ok = match self.input.last() {
+            Some(InputLevel::Toks { list, pos, kind, .. }) => *pos >= list.len() && (*kind == OUTPUT_TEXT || *kind == BACKED_UP),
+            _ => false,
+        };
+        if !ok {
+            self.print_err("Unbalanced output routine");
+            self.error();
+            loop {
+                let done = match self.input.last() {
+                    Some(InputLevel::Toks { list, pos, .. }) => *pos >= list.len(),
+                    _ => true,
+                };
+                if done || self.stop_requested {
+                    break;
+                }
+                self.get_token();
+            }
+        }
+        self.end_token_list();
+        self.end_graf();
+        self.unsave();
+        self.output_active = false;
+        self.insert_penalties = 0;
+        if self.eq.boxes[255].is_some() {
+            self.print_err("Output routine didn't use all of ");
+            self.print_esc("box");
+            self.print_int(255);
+            self.box_error(255);
+        }
+        let cur = std::mem::take(&mut self.cur_list.list);
+        self.page.list.extend(cur);
+        if !self.page.list.is_empty() {
+            let held = std::mem::take(&mut self.page.list);
+            let c = &mut self.nest[0].list;
+            let mut v = held;
+            v.append(c);
+            *c = v;
+        }
+        self.pop_nest();
+        self.build_page();
+    }
+
+    /// TeX's `ship_out` (§638): reports the page, performs \write/\openout/\closeout,
+    /// and hands the box to the back end.
+    pub fn ship_out(&mut self, p: Node) {
+        if self.eq.int[int::TRACING_OUTPUT] > 0 {
+            self.print_nl("");
+            self.print_ln();
+            self.print("Completed box being shipped out");
+        }
+        if self.term_offset > crate::engine::MAX_PRINT_LINE as usize - 9 {
+            self.print_ln();
+        } else if self.term_offset > 0 || self.file_offset > 0 {
+            self.print_char(b' ');
+        }
+        self.print_char(b'[');
+        let mut j = 9;
+        while self.eq.int[COUNT_BASE + j] == 0 && j > 0 {
+            j -= 1;
+        }
+        for k in 0..=j {
+            self.print_int(self.eq.int[COUNT_BASE + k] as i64);
+            if k < j {
+                self.print_char(b'.');
+            }
+        }
+        if self.eq.int[int::TRACING_OUTPUT] > 0 {
+            self.print_char(b']');
+            let old = self.begin_diagnostic();
+            self.show_box(&p);
+            self.end_diagnostic(true, old);
+        }
+        // §640
+        let (h, d, w) = match &p {
+            Node::HList(b) | Node::VList(b) => (b.height, b.depth, b.width),
+            _ => (0, 0, 0),
+        };
+        let vo = self.eq.dimen[dimen::V_OFFSET];
+        let ho = self.eq.dimen[dimen::H_OFFSET];
+        if h > MAX_DIMEN || d > MAX_DIMEN || h + d + vo > MAX_DIMEN || w + ho > MAX_DIMEN {
+            self.print_err("Huge page cannot be shipped out");
+            self.error();
+            if self.eq.int[int::TRACING_OUTPUT] <= 0 {
+                let old = self.begin_diagnostic();
+                self.print_nl("The following box has been deleted:");
+                self.show_box(&p);
+                self.end_diagnostic(true, old);
+            }
+        } else {
+            self.run_whatsits(&p);
+            let pw = self.eq.dimen[dimen::PDF_PAGE_WIDTH];
+            let ph = self.eq.dimen[dimen::PDF_PAGE_HEIGHT];
+            self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: ho, v_offset: vo });
+            self.total_pages += 1;
+        }
+        if self.eq.int[int::TRACING_OUTPUT] <= 0 {
+            self.print_char(b']');
+        }
+        self.dead_cycles = 0;
+    }
+
+    /// Executes \openout, \write and \closeout nodes in shipping order (§1366).
+    fn run_whatsits(&mut self, p: &Node) {
+        match p {
+            Node::HList(b) | Node::VList(b) => {
+                for n in &b.list {
+                    match n {
+                        Node::HList(_) | Node::VList(_) => self.run_whatsits(n),
+                        Node::Whatsit(w) => self.out_what(w),
+                        Node::Glue { leader: Some(l), .. } => {
+                            if matches!(**l, Node::HList(_) | Node::VList(_)) {
+                                self.run_whatsits(l);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

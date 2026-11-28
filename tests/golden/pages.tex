@@ -1,0 +1,48 @@
+% Page builder, output routine, footnotes, inserts, marks, headlines.
+\showboxdepth=10000 \showboxbreadth=10000
+\tracingpages=1 \tracingonline=0
+\output={\showbox255 \plainoutput}
+\vsize=3in \hsize=3.5in
+\headline={\tenrm Running head: \topmark\hfil\firstmark\ / \botmark}
+\footline={\hss\tenrm-- \folio\ --\hss}
+\def\para#1{\mark{#1}#1. The page builder accumulates lines until the page is full,
+choosing the break with least cost; insertions for footnotes shrink the goal
+height, and marks record the first and last topics on each page.\par}
+\para{One}
+\para{Two}\footnote*{A footnote attached to the second paragraph, long enough that
+it needs more than one line in the footnote area at the bottom of the page.}
+\para{Three}
+\topinsert \hrule height 20pt \smallskip\endinsert
+\para{Four}
+\para{Five}\footnote{\$}{Another note.}
+\penalty-50
+\para{Six}
+\midinsert \hrule height 40pt \endinsert
+\para{Seven}
+\para{Eight}
+\goodbreak
+\para{Nine}
+\bigskip
+\centerline{A centered line}
+\line{Left\hfil Right}
+\rightline{flush right}
+\leftline{flush left}
+\para{Ten}
+\vfill\eject
+\para{Eleven after a forced page break}
+\nopagenumbers
+\para{Twelve}
+\pageinsert \hrule height 1in \endinsert
+\para{Thirteen}
+\par\vskip 0pt plus 1fil
+\hrule
+\vskip 3pt
+\noindent\hbox to\hsize{\leaders\hrule\hfil}
+\noindent\hbox to\hsize{x\leaders\hbox to 10pt{\hss.\hss}\hfil y}
+\noindent\hbox to\hsize{x\cleaders\hbox{ab}\hfil y}
+\noindent\hbox to\hsize{x\xleaders\hbox{ab}\hfil y}
+\setbox1=\vbox{\para{Split one}\para{Split two}}
+\setbox2=\vsplit1 to 30pt
+\showbox1 \showbox2
+\showlists
+\bye

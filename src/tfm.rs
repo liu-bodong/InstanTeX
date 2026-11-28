@@ -1,0 +1,360 @@
+//! TeX font metric files, loaded and scaled exactly as TeX does (tex.web §539–§582).
+
+use crate::arith::Scaled;
+
+pub const NON_CHAR: u16 = 256;
+pub const NON_ADDRESS: usize = usize::MAX;
+
+pub const NO_TAG: u8 = 0;
+pub const LIG_TAG: u8 = 1;
+pub const LIST_TAG: u8 = 2;
+pub const EXT_TAG: u8 = 3;
+
+pub const STOP_FLAG: u8 = 128;
+pub const KERN_FLAG: u8 = 128;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CharInfo {
+    pub width_index: u8,
+    pub height_index: u8,
+    pub depth_index: u8,
+    pub italic_index: u8,
+    pub tag: u8,
+    pub remainder: u8,
+}
+
+impl CharInfo {
+    pub fn exists(&self) -> bool {
+        self.width_index > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LigKern {
+    pub skip: u8,
+    pub next: u8,
+    pub op: u8,
+    pub rem: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct Font {
+    /// File name as given to `\font` (without `.tfm`).
+    pub name: Vec<u8>,
+    pub area: Vec<u8>,
+    pub check: [u8; 4],
+    pub size: Scaled,
+    pub dsize: Scaled,
+    pub bc: u16,
+    pub ec: u16,
+    pub info: Vec<CharInfo>,
+    pub width: Vec<Scaled>,
+    pub height: Vec<Scaled>,
+    pub depth: Vec<Scaled>,
+    pub italic: Vec<Scaled>,
+    pub lig_kern: Vec<LigKern>,
+    pub kern: Vec<Scaled>,
+    pub exten: Vec<[u8; 4]>,
+    /// `params[k]` is `\fontdimen k`; index 0 unused.
+    pub params: Vec<Scaled>,
+    pub hyphen_char: i32,
+    pub skew_char: i32,
+    pub bchar_label: usize,
+    pub bchar: u16,
+    pub false_bchar: u16,
+    /// The frozen control sequence identifying this font; its text is the
+    /// name of the control sequence last used to define it (for `\showbox`).
+    pub id_cs: u32,
+    pub used: bool,
+}
+
+impl Font {
+    pub fn null_font() -> Font {
+        Font {
+            name: b"nullfont".to_vec(),
+            area: Vec::new(),
+            check: [0; 4],
+            size: 0,
+            dsize: 0,
+            bc: 1,
+            ec: 0,
+            info: Vec::new(),
+            width: vec![0],
+            height: vec![0],
+            depth: vec![0],
+            italic: vec![0],
+            lig_kern: Vec::new(),
+            kern: Vec::new(),
+            exten: Vec::new(),
+            params: vec![0; 8],
+            hyphen_char: b'-' as i32,
+            skew_char: -1,
+            bchar_label: NON_ADDRESS,
+            bchar: NON_CHAR,
+            false_bchar: NON_CHAR,
+            id_cs: 0,
+            used: false,
+        }
+    }
+
+    #[inline]
+    pub fn char_info(&self, c: u16) -> CharInfo {
+        if c < self.bc || c > self.ec {
+            CharInfo::default()
+        } else {
+            self.info[(c - self.bc) as usize]
+        }
+    }
+    #[inline]
+    pub fn char_exists(&self, c: u16) -> bool {
+        self.char_info(c).exists()
+    }
+    #[inline]
+    pub fn char_width(&self, c: u16) -> Scaled {
+        self.width[self.char_info(c).width_index as usize]
+    }
+    #[inline]
+    pub fn char_height(&self, c: u16) -> Scaled {
+        self.height[self.char_info(c).height_index as usize]
+    }
+    #[inline]
+    pub fn char_depth(&self, c: u16) -> Scaled {
+        self.depth[self.char_info(c).depth_index as usize]
+    }
+    #[inline]
+    pub fn char_italic(&self, c: u16) -> Scaled {
+        self.italic[self.char_info(c).italic_index as usize]
+    }
+    pub fn param(&self, k: usize) -> Scaled {
+        self.params.get(k).copied().unwrap_or(0)
+    }
+    /// Start of the lig/kern program for a character with `LIG_TAG`.
+    pub fn lig_kern_start(&self, ci: CharInfo) -> usize {
+        let k = ci.remainder as usize;
+        let lk = self.lig_kern[k];
+        if lk.skip > STOP_FLAG {
+            256 * lk.op as usize + lk.rem as usize
+        } else {
+            k
+        }
+    }
+    pub fn kern_value(&self, lk: LigKern) -> Scaled {
+        self.kern[256 * (lk.op as usize - 128) + lk.rem as usize]
+    }
+}
+
+#[derive(Debug)]
+pub struct TfmError(pub &'static str);
+
+/// Reads a TFM file at size `s` (`s > 0`: at size; `s < 0`: scaled `-s`/1000; `s == -1000`: design size).
+pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
+    let bad = |m| TfmError(m);
+    let hw = |i: usize| -> Result<u16, TfmError> {
+        if i + 1 >= data.len() {
+            return Err(TfmError("truncated"));
+        }
+        let v = ((data[i] as u16) << 8) | data[i + 1] as u16;
+        if v > 0x7fff {
+            return Err(TfmError("bad header"));
+        }
+        Ok(v)
+    };
+    let lf = hw(0)? as usize;
+    let lh = hw(2)? as usize;
+    let bc0 = hw(4)?;
+    let ec0 = hw(6)?;
+    let (bc, ec) = if bc0 > ec0 + 1 || ec0 > 255 {
+        return Err(bad("bad char range"));
+    } else if bc0 > 255 {
+        (1, 0)
+    } else {
+        (bc0, ec0)
+    };
+    let nw = hw(8)? as usize;
+    let nh = hw(10)? as usize;
+    let nd = hw(12)? as usize;
+    let ni = hw(14)? as usize;
+    let nl = hw(16)? as usize;
+    let nk = hw(18)? as usize;
+    let ne = hw(20)? as usize;
+    let np = hw(22)? as usize;
+    let nc = (ec as i32 - bc as i32 + 1).max(0) as usize;
+    if lf != 6 + lh + nc + nw + nh + nd + ni + nl + nk + ne + np {
+        return Err(bad("length mismatch"));
+    }
+    if nw == 0 || nh == 0 || nd == 0 || ni == 0 {
+        return Err(bad("empty tables"));
+    }
+    if data.len() < 4 * lf {
+        return Err(bad("truncated"));
+    }
+    let word = |w: usize| -> [u8; 4] {
+        let i = 4 * w;
+        [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    };
+    if lh < 2 {
+        return Err(bad("header too short"));
+    }
+    let check = word(6);
+    let dsw = word(7);
+    if dsw[0] > 127 {
+        return Err(bad("bad design size"));
+    }
+    let mut z: i32 = (dsw[0] as i32) * 0x10000 + (dsw[1] as i32) * 0x100 + dsw[2] as i32;
+    z = z * 16 + (dsw[3] as i32 >> 4);
+    if z < UNITY_TFM {
+        return Err(bad("design size too small"));
+    }
+    let dsize = z;
+    if s != -1000 {
+        if s >= 0 {
+            z = s;
+        } else {
+            let mut e = false;
+            z = crate::arith::xn_over_d(z, -s, 1000, &mut e).0;
+        }
+    }
+    let size = z;
+
+    let ci_base = 6 + lh;
+    let mut info = Vec::with_capacity(nc);
+    for k in 0..nc {
+        let w = word(ci_base + k);
+        info.push(CharInfo {
+            width_index: w[0],
+            height_index: w[1] >> 4,
+            depth_index: w[1] & 15,
+            italic_index: w[2] >> 2,
+            tag: w[2] & 3,
+            remainder: w[3],
+        });
+    }
+    // Scaling (§571–§572).
+    let mut zz = z;
+    let mut alpha: i32 = 16;
+    while zz >= 0o40000000 {
+        zz /= 2;
+        alpha += alpha;
+    }
+    let beta: i32 = 256 / alpha;
+    let alpha = alpha * zz;
+    let store_scaled = |w: [u8; 4]| -> Result<Scaled, TfmError> {
+        let (a, b, c, d) = (w[0] as i32, w[1] as i32, w[2] as i32, w[3] as i32);
+        let sw = (((d * zz) / 256 + c * zz) / 256 + b * zz) / beta;
+        if a == 0 {
+            Ok(sw)
+        } else if a == 255 {
+            Ok(sw - alpha)
+        } else {
+            Err(TfmError("bad fix_word"))
+        }
+    };
+    let mut base = ci_base + nc;
+    let mut read_table = |n: usize| -> Result<Vec<Scaled>, TfmError> {
+        let mut v = Vec::with_capacity(n);
+        for k in 0..n {
+            v.push(store_scaled(word(base + k))?);
+        }
+        base += n;
+        Ok(v)
+    };
+    let width = read_table(nw)?;
+    let height = read_table(nh)?;
+    let depth = read_table(nd)?;
+    let italic = read_table(ni)?;
+    if width[0] != 0 || height[0] != 0 || depth[0] != 0 || italic[0] != 0 {
+        return Err(bad("nonzero first entry"));
+    }
+    let lk_base = base;
+    let mut lig_kern = Vec::with_capacity(nl);
+    let mut bch_label: usize = 0o77777;
+    let mut bchar: u16 = 256;
+    for k in 0..nl {
+        let w = word(lk_base + k);
+        lig_kern.push(LigKern { skip: w[0], next: w[1], op: w[2], rem: w[3] });
+        if w[0] > STOP_FLAG {
+            if 256 * w[2] as usize + w[3] as usize >= nl {
+                return Err(bad("bad lig/kern restart"));
+            }
+            if w[0] == 255 && k == 0 {
+                bchar = w[1] as u16;
+            }
+        }
+        if k == nl - 1 && w[0] == 255 {
+            bch_label = 256 * w[2] as usize + w[3] as usize;
+        }
+    }
+    let mut kb = lk_base + nl;
+    let mut kern = Vec::with_capacity(nk);
+    for _ in 0..nk {
+        kern.push(store_scaled(word(kb))?);
+        kb += 1;
+    }
+    let mut exten = Vec::with_capacity(ne);
+    for _ in 0..ne {
+        exten.push(word(kb));
+        kb += 1;
+    }
+    let mut params = vec![0; np.max(7) + 1];
+    for k in 1..=np {
+        let w = word(kb);
+        kb += 1;
+        if k == 1 {
+            let mut sw = w[0] as i32;
+            if sw > 127 {
+                sw -= 256;
+            }
+            sw = sw * 0o400 + w[1] as i32;
+            sw = sw * 0o400 + w[2] as i32;
+            params[1] = sw * 0o20 + (w[3] as i32 >> 4);
+        } else {
+            params[k] = store_scaled(w)?;
+        }
+    }
+    let bchar_label = if bch_label < nl { bch_label } else { NON_ADDRESS };
+    let mut font = Font {
+        name: Vec::new(),
+        area: Vec::new(),
+        check,
+        size,
+        dsize,
+        bc,
+        ec,
+        info,
+        width,
+        height,
+        depth,
+        italic,
+        lig_kern,
+        kern,
+        exten,
+        params,
+        hyphen_char: 0,
+        skew_char: 0,
+        bchar_label,
+        bchar,
+        false_bchar: bchar,
+        id_cs: 0,
+        used: false,
+    };
+    if bchar <= font.ec && bchar >= font.bc && font.char_exists(bchar) {
+        font.false_bchar = NON_CHAR;
+    }
+    Ok(font)
+}
+
+const UNITY_TFM: i32 = 0o4000000 >> 4; // 1.0 as a fix_word >> 4
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_cmr10_if_available() {
+        let p = "/usr/share/texlive/texmf-dist/fonts/tfm/public/cm/cmr10.tfm";
+        if let Ok(d) = std::fs::read(p) {
+            let f = super::read_tfm(&d, -1000).unwrap();
+            assert_eq!(f.dsize, 10 * 65536);
+            assert_eq!(crate::arith::scaled_str(f.char_width(b'A' as u16)), "7.50002");
+            assert_eq!(crate::arith::scaled_str(f.param(2)), "3.33333");
+        }
+    }
+}
