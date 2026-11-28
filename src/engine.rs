@@ -1,0 +1,1087 @@
+//! The engine state and its basic services: printing, the hash table,
+//! grouping and the semantic nest.
+
+use crate::arith::{print_scaled, Scaled};
+use crate::cmd::*;
+use crate::eqtb::{self, Eqtb, SaveEntry, Slot, Value};
+use crate::files::FileFinder;
+use crate::hyph::Hyphenator;
+use crate::input::InputLevel;
+use crate::node::{Glue, Node};
+use crate::page::PageState;
+use crate::tfm::Font;
+use crate::token::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub const NO_PRINT: u8 = 16;
+pub const TERM_ONLY: u8 = 17;
+pub const LOG_ONLY: u8 = 18;
+pub const TERM_AND_LOG: u8 = 19;
+pub const PSEUDO: u8 = 20;
+pub const NEW_STRING: u8 = 21;
+pub const MAX_PRINT_LINE: usize = 79;
+pub const ERROR_LINE: usize = 79;
+pub const HALF_ERROR_LINE: usize = 50;
+
+/// One level of the semantic nest (tex.web §211–§213).
+#[derive(Clone, Debug)]
+pub struct ListState {
+    pub mode: i32,
+    pub list: Vec<Node>,
+    pub prev_depth: Scaled,
+    pub space_factor: i32,
+    pub clang: i32,
+    pub prev_graf: i32,
+    pub mode_line: i32,
+}
+
+impl ListState {
+    pub fn new(mode: i32) -> ListState {
+        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interaction {
+    Batch,
+    NonStop,
+    Scroll,
+    ErrorStop,
+}
+
+#[derive(Clone, Debug)]
+pub struct CondRec {
+    pub if_limit: u32,
+    pub cur_if: u32,
+    pub if_line: i32,
+}
+
+/// Extra data a group needs when it ends (TeX keeps these on the save stack).
+#[derive(Clone, Debug)]
+pub struct GroupData {
+    pub code: u8,
+    pub save_index: usize,
+    pub line: i32,
+    /// box context, spec, etc.
+    pub saved: Vec<i32>,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    // --- equivalents and grouping
+    pub eq: Eqtb,
+    pub cur_level: u16,
+    pub save_stack: Vec<SaveEntry>,
+    pub groups: Vec<GroupData>,
+    pub cur_group: u8,
+    // --- hash
+    pub cs_names: Vec<Vec<u8>>,
+    pub cs_map: crate::fxhash::FxHashMap<Vec<u8>, u32>,
+    pub prim_names: HashMap<(u8, u32), &'static str>,
+    pub no_new_control_sequence: bool,
+    // --- input
+    pub input: Vec<InputLevel>,
+    pub param_stack: Vec<TokList>,
+    pub align_state: i32,
+    pub scanner_status: u8,
+    pub warning_index: u32,
+    pub force_eof: bool,
+    pub name_in_progress: bool,
+    pub open_parens: i32,
+    pub job_name: Vec<u8>,
+    pub read_open: [bool; 17],
+    // --- current command
+    pub cur_cmd: u8,
+    pub cur_chr: u32,
+    pub cur_cs: u32,
+    pub cur_tok: Token,
+    pub cur_mac: Option<Rc<Macro>>,
+    // --- scanning results
+    pub cur_val: i32,
+    pub cur_val_level: u8,
+    pub cur_glue: Glue,
+    pub cur_toks: Option<TokList>,
+    pub radix: i32,
+    pub cur_order: u8,
+    pub arith_error: bool,
+    pub after_token: Option<Token>,
+    pub long_state: u8,
+    // --- conditionals
+    pub cond_stack: Vec<CondRec>,
+    pub if_limit: u32,
+    pub cur_if: u32,
+    pub if_line: i32,
+    pub skip_line: i32,
+    // --- fonts
+    pub fonts: Vec<Font>,
+    pub font_paths: Vec<Option<std::path::PathBuf>>,
+    // --- semantic nest
+    pub nest: Vec<ListState>,
+    pub cur_list: ListState,
+    pub output_active: bool,
+    pub adjust_tail: Option<Vec<Node>>,
+    pub last_badness: i32,
+    pub pack_begin_line: i32,
+    pub font_in_short_display: usize,
+    // --- page builder
+    pub page: PageState,
+    pub dead_cycles: i32,
+    pub insert_penalties: i32,
+    pub cur_mark: [Option<TokList>; 5],
+    // --- line breaking / hyphenation
+    pub hyph: Hyphenator,
+    pub just_box: Option<Box<Node>>,
+    // --- printing
+    pub selector: u8,
+    pub log: Vec<u8>,
+    pub term: Vec<u8>,
+    pub echo_terminal: bool,
+    pub file_offset: usize,
+    pub term_offset: usize,
+    pub cur_string: Vec<u8>,
+    pub write_open: [bool; 18],
+    pub write_files: Vec<Vec<u8>>,
+    pub write_names: Vec<Vec<u8>>,
+    pub interaction: Interaction,
+    pub error_count: i32,
+    pub history_errors: i32,
+    pub deletions_allowed: bool,
+    pub stop_requested: bool,
+    pub fatal: Option<String>,
+    // --- output
+    pub finder: FileFinder,
+    pub shipped: Vec<crate::page::ShippedPage>,
+    pub total_pages: i32,
+    pub max_push: i32,
+    pub jobname_set: bool,
+    pub output_files: Vec<(Vec<u8>, Vec<u8>)>,
+
+    pub par_cs: u32,
+    pub write_cs: u32,
+    pub shown_mode: i32,
+    pub mag_set: i32,
+    pub cancel_boundary: bool,
+    pub set_box_allowed: bool,
+    pub read_files: Vec<Option<(Rc<[u8]>, usize)>>,
+    pub font_id_cs: crate::fxhash::FxHashSet<u32>,
+    pub depth_threshold: i32,
+    pub breadth_max: i32,
+    pub show_prefix: String,
+    pub math_warned: bool,
+    /// Help lines for the next error, in display order.
+    pub help: Vec<String>,
+    pub tally: usize,
+    pub trick_buf: [u8; ERROR_LINE],
+    pub trick_count: usize,
+    pub first_count: usize,
+    /// Every source file read, indexed by source id (0 is the terminal).
+    pub sources: Vec<std::path::PathBuf>,
+    /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
+    pub file_cache: HashMap<std::path::PathBuf, Rc<[u8]>>,
+}
+
+impl Engine {
+    pub fn new(finder: FileFinder) -> Engine {
+        let mut e = Engine {
+            eq: Eqtb::new(),
+            cur_level: 1,
+            save_stack: Vec::new(),
+            groups: Vec::new(),
+            cur_group: BOTTOM_LEVEL,
+            cs_names: Vec::new(),
+            cs_map: Default::default(),
+            prim_names: HashMap::new(),
+            no_new_control_sequence: true,
+            input: Vec::new(),
+            param_stack: Vec::new(),
+            align_state: 1_000_000,
+            scanner_status: 0,
+            warning_index: 0,
+            force_eof: false,
+            name_in_progress: false,
+            open_parens: 0,
+            job_name: b"texput".to_vec(),
+            read_open: [false; 17],
+            cur_cmd: 0,
+            cur_chr: 0,
+            cur_cs: 0,
+            cur_tok: Token::Char(0, 0),
+            cur_mac: None,
+            cur_val: 0,
+            cur_val_level: 0,
+            cur_glue: Glue::ZERO,
+            cur_toks: None,
+            radix: 0,
+            cur_order: 0,
+            arith_error: false,
+            after_token: None,
+            long_state: 0,
+            cond_stack: Vec::new(),
+            if_limit: 0,
+            cur_if: 0,
+            if_line: 0,
+            skip_line: 0,
+            fonts: vec![Font::null_font()],
+            font_paths: vec![None],
+            nest: Vec::new(),
+            cur_list: ListState::new(VMODE),
+            output_active: false,
+            adjust_tail: None,
+            last_badness: 0,
+            pack_begin_line: 0,
+            font_in_short_display: 0,
+            page: PageState::new(),
+            dead_cycles: 0,
+            insert_penalties: 0,
+            cur_mark: [None, None, None, None, None],
+            hyph: Hyphenator::new(),
+            just_box: None,
+            selector: TERM_AND_LOG,
+            log: Vec::new(),
+            term: Vec::new(),
+            echo_terminal: true,
+            file_offset: 0,
+            term_offset: 0,
+            cur_string: Vec::new(),
+            write_open: [false; 18],
+            write_files: vec![Vec::new(); 16],
+            write_names: vec![Vec::new(); 16],
+            interaction: Interaction::NonStop,
+            error_count: 0,
+            history_errors: 0,
+            deletions_allowed: true,
+            stop_requested: false,
+            fatal: None,
+            finder,
+            shipped: Vec::new(),
+            total_pages: 0,
+            max_push: 0,
+            jobname_set: false,
+            output_files: Vec::new(),
+            par_cs: 0,
+            write_cs: 0,
+            shown_mode: 0,
+            mag_set: 0,
+            cancel_boundary: false,
+            set_box_allowed: true,
+            read_files: vec![None; 17],
+            font_id_cs: Default::default(),
+            depth_threshold: 0,
+            breadth_max: 0,
+            show_prefix: String::new(),
+            math_warned: false,
+            help: Vec::new(),
+            tally: 0,
+            trick_buf: [0; ERROR_LINE],
+            trick_count: 0,
+            first_count: 0,
+            sources: vec![std::path::PathBuf::new()],
+            file_cache: HashMap::new(),
+        };
+        e.cs_names = Vec::with_capacity(4096);
+        for c in 0..256u32 {
+            e.cs_names.push(vec![c as u8]);
+        }
+        for c in 0..256u32 {
+            e.cs_names.push(vec![c as u8]);
+        }
+        let frozen: [&[u8]; 13] = [
+            b"",
+            b"inaccessible ",
+            b"cr",
+            b"endgroup",
+            b"right",
+            b"fi",
+            b"endtemplate",
+            b"endtemplate",
+            b"relax",
+            b"endwrite",
+            b"notexpanded:",
+            b"nullfont",
+            b"undefined",
+        ];
+        for f in frozen {
+            e.cs_names.push(f.to_vec());
+        }
+        assert_eq!(e.cs_names.len() as u32, HASH_BASE);
+        e.eq.meaning = vec![Meaning::Undefined; HASH_BASE as usize];
+        e.eq.meaning_level = vec![0; HASH_BASE as usize];
+        e.fonts[0].id_cs = FROZEN_NULL_FONT;
+        crate::primitives::init_primitives(&mut e);
+        e.no_new_control_sequence = true;
+        e.fix_date_and_time();
+        e
+    }
+
+    pub fn read_source(&mut self, path: &std::path::Path) -> std::io::Result<Rc<[u8]>> {
+        if let Some(d) = self.file_cache.get(path) {
+            return Ok(d.clone());
+        }
+        let d: Rc<[u8]> = std::fs::read(path)?.into();
+        self.file_cache.insert(path.to_path_buf(), d.clone());
+        Ok(d)
+    }
+
+    pub fn register_source(&mut self, path: &std::path::Path) -> u32 {
+        self.sources.push(path.to_path_buf());
+        (self.sources.len() - 1) as u32
+    }
+
+    /// TeX's `final_cleanup` (§1335), minus the format dumping.
+    pub fn final_cleanup(&mut self) {
+        while !self.input.is_empty() {
+            if matches!(self.input.last(), Some(InputLevel::File(_))) {
+                self.input.pop();
+            } else {
+                self.end_token_list();
+                if matches!(self.input.last(), Some(InputLevel::File(_))) {
+                    self.input.pop();
+                }
+            }
+        }
+        while self.open_parens > 0 {
+            self.print(" )");
+            self.open_parens -= 1;
+        }
+        if self.cur_level > 1 {
+            self.print_nl("(");
+            self.print_esc("end occurred ");
+            self.print("inside a group at level ");
+            self.print_int((self.cur_level - 1) as i64);
+            self.print_char(b')');
+        }
+        while let Some(c) = self.cond_stack.pop() {
+            self.print_nl("(");
+            self.print_esc("end occurred ");
+            self.print("when ");
+            self.print_cmd_chr(crate::cmd::IF_TEST, self.cur_if);
+            if self.if_line != 0 {
+                self.print(" on line ");
+                self.print_int(self.if_line as i64);
+            }
+            self.print(" was incomplete)");
+            self.if_line = c.if_line;
+            self.cur_if = c.cur_if;
+        }
+        for j in 0..16 {
+            self.close_write(j);
+        }
+    }
+
+    fn fix_date_and_time(&mut self) {
+        let secs = std::env::var("SOURCE_DATE_EPOCH")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or_else(|| {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+            });
+        let days = secs.div_euclid(86400);
+        let tod = secs.rem_euclid(86400);
+        // civil from days (Howard Hinnant's algorithm)
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        self.eq.int[eqtb::int::TIME] = (tod / 60) as i32;
+        self.eq.int[eqtb::int::DAY] = d as i32;
+        self.eq.int[eqtb::int::MONTH] = m as i32;
+        self.eq.int[eqtb::int::YEAR] = y as i32;
+    }
+
+    // ------------------------------------------------------------------
+    // Hash table
+
+    pub fn id_lookup(&mut self, name: &[u8]) -> u32 {
+        if name.is_empty() {
+            return NULL_CS;
+        }
+        if name.len() == 1 {
+            return SINGLE_BASE + name[0] as u32;
+        }
+        if let Some(&p) = self.cs_map.get(name) {
+            return p;
+        }
+        if self.no_new_control_sequence {
+            return UNDEFINED_CONTROL_SEQUENCE;
+        }
+        self.intern(name)
+    }
+
+    pub fn intern(&mut self, name: &[u8]) -> u32 {
+        if name.is_empty() {
+            return NULL_CS;
+        }
+        if name.len() == 1 {
+            return SINGLE_BASE + name[0] as u32;
+        }
+        if let Some(&p) = self.cs_map.get(name) {
+            return p;
+        }
+        let p = self.cs_names.len() as u32;
+        self.cs_names.push(name.to_vec());
+        self.cs_map.insert(name.to_vec(), p);
+        self.eq.meaning.push(Meaning::Undefined);
+        self.eq.meaning_level.push(0);
+        p
+    }
+
+    pub fn primitive(&mut self, name: &'static str, cmd: u8, chr: u32) {
+        let p = self.intern(name.as_bytes());
+        self.eq.meaning[p as usize] = Meaning::Cmd(cmd, chr);
+        self.eq.meaning_level[p as usize] = 1;
+        self.prim_names.entry((cmd, chr)).or_insert(name);
+    }
+
+    #[inline]
+    pub fn meaning(&self, cs: u32) -> &Meaning {
+        &self.eq.meaning[cs as usize]
+    }
+
+    /// Sets `cur_cmd`/`cur_chr`/`cur_mac` from the meaning of `cs`.
+    #[inline]
+    pub fn set_cmd_from_cs(&mut self, cs: u32) {
+        match &self.eq.meaning[cs as usize] {
+            Meaning::Undefined => {
+                self.cur_cmd = UNDEFINED_CS;
+                self.cur_chr = 0;
+            }
+            Meaning::Cmd(c, ch) => {
+                self.cur_cmd = *c;
+                self.cur_chr = *ch;
+            }
+            Meaning::Macro(m) => {
+                self.cur_cmd = CALL + (m.long as u8) + 2 * (m.outer as u8);
+                self.cur_chr = 0;
+                self.cur_mac = Some(m.clone());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Grouping (§268–§284)
+
+    pub fn eq_define(&mut self, slot: Slot, v: Value, global: bool) {
+        if global {
+            self.eq.swap(slot, v);
+            self.eq.set_level(slot, 1);
+            return;
+        }
+        let l = self.eq.level(slot);
+        if l == self.cur_level {
+            self.eq.swap(slot, v);
+        } else {
+            let old = self.eq.swap(slot, v);
+            if self.cur_level > 1 {
+                self.save_stack.push(SaveEntry::Restore { slot, value: old, level: l });
+            }
+            self.eq.set_level(slot, self.cur_level);
+        }
+    }
+
+    pub fn define_cs(&mut self, cs: u32, m: Meaning, global: bool) {
+        self.eq_define(Slot::Cs(cs), Value::Meaning(m), global);
+    }
+
+    pub fn new_save_level(&mut self, c: u8) {
+        self.save_stack.push(SaveEntry::Boundary { group: self.cur_group, saved_level: self.cur_level, line: self.line() });
+        self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line: self.line(), saved: Vec::new() });
+        self.cur_level += 1;
+        self.cur_group = c;
+    }
+
+    pub fn save_for_after(&mut self, t: Token) {
+        if self.cur_level > 1 {
+            self.save_stack.push(SaveEntry::InsertToken(t));
+        }
+    }
+
+    /// Pops the current group, restoring saved values (§281–§283).
+    /// Returns the group's extra data.
+    pub fn unsave(&mut self) -> GroupData {
+        let g = self.groups.pop().expect("unsave without group");
+        let mut tokens = Vec::new();
+        loop {
+            match self.save_stack.pop() {
+                None => break,
+                Some(SaveEntry::Boundary { group, .. }) => {
+                    self.cur_group = group;
+                    break;
+                }
+                Some(SaveEntry::InsertToken(t)) => tokens.push(t),
+                Some(SaveEntry::Restore { slot, value, level }) => {
+                    if self.eq.level(slot) == 1 {
+                        // the value was assigned globally: retain it
+                    } else {
+                        self.eq.swap(slot, value);
+                        self.eq.set_level(slot, level);
+                    }
+                }
+            }
+        }
+        self.cur_level -= 1;
+        for t in tokens {
+            self.back_token(t);
+        }
+        g
+    }
+
+    pub fn cur_group_line(&self) -> i32 {
+        self.groups.last().map(|g| g.line).unwrap_or(0)
+    }
+
+    pub fn group_saved(&mut self) -> &mut Vec<i32> {
+        &mut self.groups.last_mut().unwrap().saved
+    }
+
+    // ------------------------------------------------------------------
+    // Semantic nest
+
+    pub fn push_nest(&mut self) {
+        let line = self.line();
+        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line };
+        let old = std::mem::replace(&mut self.cur_list, new);
+        self.nest.push(old);
+    }
+
+    /// Pops the nest, returning the list that was being built.
+    pub fn pop_nest(&mut self) -> Vec<Node> {
+        let outer = self.nest.pop().expect("pop_nest at bottom");
+        let inner = std::mem::replace(&mut self.cur_list, outer);
+        inner.list
+    }
+
+    #[inline]
+    pub fn mode(&self) -> i32 {
+        self.cur_list.mode
+    }
+    #[inline]
+    pub fn tail_append(&mut self, n: Node) {
+        self.cur_list.list.push(n);
+    }
+
+    // ------------------------------------------------------------------
+    // Printing (§54–§71)
+
+    fn emit_char(&mut self, c: u8) {
+        match self.selector {
+            TERM_AND_LOG => {
+                self.term.push(c);
+                self.log.push(c);
+                self.term_offset += 1;
+                self.file_offset += 1;
+                if self.term_offset == MAX_PRINT_LINE {
+                    self.term_ln();
+                }
+                if self.file_offset == MAX_PRINT_LINE {
+                    self.log.push(b'\n');
+                    self.file_offset = 0;
+                }
+            }
+            LOG_ONLY => {
+                self.log.push(c);
+                self.file_offset += 1;
+                if self.file_offset == MAX_PRINT_LINE {
+                    self.log.push(b'\n');
+                    self.file_offset = 0;
+                }
+            }
+            TERM_ONLY => {
+                self.term.push(c);
+                self.term_offset += 1;
+                if self.term_offset == MAX_PRINT_LINE {
+                    self.term_ln();
+                }
+            }
+            NO_PRINT => {}
+            PSEUDO => {
+                if self.tally < self.trick_count {
+                    self.trick_buf[self.tally % ERROR_LINE] = c;
+                }
+            }
+            NEW_STRING => self.cur_string.push(c),
+            s => {
+                if (s as usize) < 16 {
+                    self.write_files[s as usize].push(c);
+                }
+            }
+        }
+        self.tally += 1;
+    }
+
+    fn term_ln(&mut self) {
+        self.term.push(b'\n');
+        self.term_offset = 0;
+        if self.echo_terminal {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(&self.term);
+            let _ = std::io::stdout().flush();
+        }
+        self.term.clear();
+    }
+
+    pub fn flush_terminal(&mut self) {
+        if self.echo_terminal && !self.term.is_empty() {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(&self.term);
+            let _ = std::io::stdout().flush();
+        }
+        self.term.clear();
+    }
+
+    pub fn print_ln(&mut self) {
+        match self.selector {
+            TERM_AND_LOG => {
+                self.term_ln();
+                self.log.push(b'\n');
+                self.file_offset = 0;
+            }
+            LOG_ONLY => {
+                self.log.push(b'\n');
+                self.file_offset = 0;
+            }
+            TERM_ONLY => self.term_ln(),
+            NO_PRINT | PSEUDO | NEW_STRING => {}
+            s => {
+                if (s as usize) < 16 {
+                    self.write_files[s as usize].push(b'\n');
+                }
+            }
+        }
+    }
+
+    /// TeX's `print_char`.
+    pub fn print_char(&mut self, c: u8) {
+        if c as i32 == self.eq.int[eqtb::int::NEW_LINE_CHAR] && self.selector < PSEUDO {
+            self.print_ln();
+            return;
+        }
+        self.emit_char(c);
+    }
+
+    /// TeX's `print(c)` for a single character code: uses ^^ notation for unprintables.
+    pub fn print_ch(&mut self, c: u32) {
+        if c >= 256 {
+            for b in char::from_u32(c).unwrap_or('?').to_string().bytes() {
+                self.print_char(b);
+            }
+            return;
+        }
+        let c = c as u8;
+        if self.selector > PSEUDO {
+            self.print_char(c);
+            return;
+        }
+        if c as i32 == self.eq.int[eqtb::int::NEW_LINE_CHAR] && self.selector < PSEUDO {
+            self.print_ln();
+            return;
+        }
+        let nl = self.eq.int[eqtb::int::NEW_LINE_CHAR];
+        self.eq.int[eqtb::int::NEW_LINE_CHAR] = -1;
+        if (32..127).contains(&c) {
+            self.print_char(c);
+        } else {
+            self.print_char(b'^');
+            self.print_char(b'^');
+            if c < 64 {
+                self.print_char(c + 64);
+            } else if c < 128 {
+                self.print_char(c - 64);
+            } else {
+                let hex = |d: u8| if d < 10 { b'0' + d } else { b'a' + d - 10 };
+                self.print_char(hex(c / 16));
+                self.print_char(hex(c % 16));
+            }
+        }
+        self.eq.int[eqtb::int::NEW_LINE_CHAR] = nl;
+    }
+
+    pub fn print(&mut self, s: &str) {
+        for &b in s.as_bytes() {
+            self.print_char(b);
+        }
+    }
+
+    pub fn print_bytes(&mut self, s: &[u8]) {
+        for &b in s {
+            self.print_char(b);
+        }
+    }
+
+    /// TeX's `slow_print`: each character through `print`.
+    pub fn slow_print(&mut self, s: &[u8]) {
+        for &b in s {
+            self.print_ch(b as u32);
+        }
+    }
+
+    pub fn print_nl(&mut self, s: &str) {
+        let off = match self.selector {
+            TERM_AND_LOG => self.term_offset > 0 || self.file_offset > 0,
+            LOG_ONLY => self.file_offset > 0,
+            TERM_ONLY => self.term_offset > 0,
+            _ => false,
+        };
+        if off {
+            self.print_ln();
+        }
+        self.print(s);
+    }
+
+    pub fn print_esc_bytes(&mut self, s: &[u8]) {
+        let c = self.eq.int[eqtb::int::ESCAPE_CHAR];
+        if (0..256).contains(&c) {
+            self.print_ch(c as u32);
+        }
+        self.slow_print(s);
+    }
+
+    pub fn print_esc(&mut self, s: &str) {
+        self.print_esc_bytes(s.as_bytes());
+    }
+
+    pub fn print_int(&mut self, n: i64) {
+        self.print(&n.to_string());
+    }
+
+    pub fn print_scaled(&mut self, s: Scaled) {
+        let mut o = String::new();
+        print_scaled(&mut o, s);
+        self.print(&o);
+    }
+
+    /// `print_cs` (§262): a control sequence followed by a space where appropriate.
+    pub fn print_cs(&mut self, p: u32) {
+        if p < SINGLE_BASE {
+            self.print_ch(p - ACTIVE_BASE);
+        } else if p < NULL_CS {
+            let c = p - SINGLE_BASE;
+            self.print_esc_bytes(&[]);
+            self.print_ch(c);
+            if self.eq.cat(c) == LETTER {
+                self.print_char(b' ');
+            }
+        } else if p == NULL_CS {
+            self.print_esc("csname");
+            self.print_esc("endcsname");
+            self.print_char(b' ');
+        } else if p >= self.cs_names.len() as u32 {
+            self.print_esc("IMPOSSIBLE.");
+        } else {
+            let name = self.cs_names[p as usize].clone();
+            self.print_esc_bytes(&name);
+            self.print_char(b' ');
+        }
+    }
+
+    /// `sprint_cs` (§263): no trailing space.
+    pub fn sprint_cs(&mut self, p: u32) {
+        if p < SINGLE_BASE {
+            self.print_ch(p - ACTIVE_BASE);
+        } else if p < NULL_CS {
+            self.print_esc_bytes(&[]);
+            self.print_ch(p - SINGLE_BASE);
+        } else if p == NULL_CS {
+            self.print_esc("csname");
+            self.print_esc("endcsname");
+        } else {
+            let name = self.cs_names[p as usize].clone();
+            self.print_esc_bytes(&name);
+        }
+    }
+
+    pub fn print_size(&mut self, s: usize) {
+        match s {
+            0 => self.print_esc("textfont"),
+            16 => self.print_esc("scriptfont"),
+            _ => self.print_esc("scriptscriptfont"),
+        }
+    }
+
+    pub fn print_glue(&mut self, d: Scaled, order: u8, s: &str) {
+        self.print_scaled(d);
+        if order > 3 {
+            self.print("foul");
+        } else if order > 0 {
+            self.print("fil");
+            for _ in 1..order {
+                self.print_char(b'l');
+            }
+        } else if !s.is_empty() {
+            self.print(s);
+        }
+    }
+
+    pub fn print_spec(&mut self, g: &Glue, s: &str) {
+        self.print_scaled(g.width);
+        if !s.is_empty() {
+            self.print(s);
+        }
+        if g.stretch != 0 {
+            self.print(" plus ");
+            self.print_glue(g.stretch, g.stretch_order, s);
+        }
+        if g.shrink != 0 {
+            self.print(" minus ");
+            self.print_glue(g.shrink, g.shrink_order, s);
+        }
+    }
+
+    pub fn print_mode(&mut self, m: i32) {
+        let s = if m > 0 {
+            match m / (MAX_COMMAND as i32 + 1) {
+                0 => "vertical",
+                1 => "horizontal",
+                _ => "display math",
+            }
+        } else if m == 0 {
+            "no"
+        } else {
+            match (-m) / (MAX_COMMAND as i32 + 1) {
+                0 => "internal vertical",
+                1 => "restricted horizontal",
+                _ => "math",
+            }
+        };
+        self.print(s);
+        self.print(" mode");
+    }
+
+    pub fn begin_diagnostic(&mut self) -> u8 {
+        let old = self.selector;
+        if self.eq.int[eqtb::int::TRACING_ONLINE] <= 0 && self.selector == TERM_AND_LOG {
+            self.selector = LOG_ONLY;
+        }
+        old
+    }
+
+    pub fn end_diagnostic(&mut self, blank_line: bool, old: u8) {
+        self.print_nl("");
+        if blank_line {
+            self.print_ln();
+        }
+        self.selector = old;
+    }
+
+    // ------------------------------------------------------------------
+    // Errors
+
+    pub fn print_err(&mut self, s: &str) {
+        self.print_nl("! ");
+        self.print(s);
+    }
+
+    /// Sets the help lines for the next `error()`.
+    pub fn help(&mut self, lines: &[&str]) {
+        self.help = lines.iter().map(|s| s.to_string()).collect();
+    }
+
+    /// TeX's `error` (§82) in nonstop mode: context, count, help on the transcript.
+    pub fn error(&mut self) {
+        self.history_errors += 1;
+        self.print_char(b'.');
+        self.show_context();
+        self.error_count += 1;
+        if self.error_count == 100 {
+            self.print_nl("(That makes 100 errors; please try again.)");
+            self.help.clear();
+            self.fatal = Some("too many errors".into());
+            self.stop_requested = true;
+            return;
+        }
+        let old = self.selector;
+        if self.selector == TERM_AND_LOG {
+            self.selector = LOG_ONLY;
+        } else if self.selector == TERM_ONLY {
+            self.selector = NO_PRINT;
+        }
+        for h in std::mem::take(&mut self.help) {
+            self.print_nl(&h);
+        }
+        self.print_ln();
+        self.selector = old;
+        self.print_ln();
+    }
+
+    /// TeX's `fatal_error` (§93) followed by `succumb`.
+    pub fn fatal_error(&mut self, s: &str) {
+        if self.stop_requested {
+            return;
+        }
+        self.print_err("Emergency stop");
+        self.help = vec![s.to_string()];
+        self.error();
+        self.fatal = Some(s.to_string());
+        self.stop_requested = true;
+    }
+
+    pub fn line(&self) -> i32 {
+        for l in self.input.iter().rev() {
+            if let InputLevel::File(f) = l {
+                return f.line;
+            }
+        }
+        0
+    }
+
+    pub fn cur_file_name(&self) -> String {
+        for l in self.input.iter().rev() {
+            if let InputLevel::File(f) = l {
+                return f.name.clone();
+            }
+        }
+        String::new()
+    }
+
+    fn set_trick_count(&mut self) {
+        self.first_count = self.tally;
+        self.trick_count = (self.tally + 1 + ERROR_LINE - HALF_ERROR_LINE).max(ERROR_LINE);
+    }
+
+    /// TeX's `show_context` (§311): prints where the scanner is, two lines per level.
+    pub fn show_context(&mut self) {
+        use crate::input::*;
+        let top = self.input.len();
+        if top == 0 {
+            return;
+        }
+        let mut nn: i32 = -1;
+        let ecl = self.eq.int[eqtb::int::ERROR_CONTEXT_LINES];
+        let mut base = top - 1;
+        loop {
+            let level = self.input[base].clone();
+            let (is_file, bottom_line) = match &level {
+                InputLevel::File(f) => (true, !f.terminal || base == 0),
+                _ => (false, false),
+            };
+            if base == top - 1 || bottom_line || nn < ecl {
+                // §312
+                let show = match &level {
+                    InputLevel::Toks { list, pos, kind, .. } => base == top - 1 || *kind != BACKED_UP || *pos < list.len(),
+                    _ => true,
+                };
+                if show {
+                    self.tally = 0;
+                    let old = self.selector;
+                    let l;
+                    match &level {
+                        InputLevel::File(f) => {
+                            if f.terminal {
+                                if base == 0 {
+                                    self.print_nl("<*>");
+                                } else {
+                                    self.print_nl("<insert> ");
+                                }
+                            } else {
+                                self.print_nl("l.");
+                                self.print_int(f.line as i64);
+                            }
+                            self.print_char(b' ');
+                            // §318 pseudoprint the line
+                            l = self.tally;
+                            self.tally = 0;
+                            self.selector = PSEUDO;
+                            self.trick_count = 1_000_000;
+                            let elc = self.eq.int[eqtb::int::END_LINE_CHAR];
+                            let n = f.buf.len();
+                            let j = if n > 0 && f.buf[n - 1] as i32 == elc { n - 1 } else { n };
+                            for i in 0..j {
+                                if i == f.loc {
+                                    self.set_trick_count();
+                                }
+                                self.print_ch(f.buf[i] as u32);
+                            }
+                        }
+                        InputLevel::Toks { list, pos, kind, cs, .. } => {
+                            match *kind {
+                                PARAMETER => self.print_nl("<argument> "),
+                                U_TEMPLATE | V_TEMPLATE => self.print_nl("<template> "),
+                                BACKED_UP => {
+                                    if *pos >= list.len() {
+                                        self.print_nl("<recently read> ")
+                                    } else {
+                                        self.print_nl("<to be read again> ")
+                                    }
+                                }
+                                INSERTED => self.print_nl("<inserted text> "),
+                                MACRO => {
+                                    self.print_ln();
+                                    self.print_cs(*cs);
+                                }
+                                OUTPUT_TEXT => self.print_nl("<output> "),
+                                EVERY_PAR_TEXT => self.print_nl("<everypar> "),
+                                EVERY_MATH_TEXT => self.print_nl("<everymath> "),
+                                EVERY_DISPLAY_TEXT => self.print_nl("<everydisplay> "),
+                                EVERY_HBOX_TEXT => self.print_nl("<everyhbox> "),
+                                EVERY_VBOX_TEXT => self.print_nl("<everyvbox> "),
+                                EVERY_JOB_TEXT => self.print_nl("<everyjob> "),
+                                EVERY_CR_TEXT => self.print_nl("<everycr> "),
+                                MARK_TEXT => self.print_nl("<mark> "),
+                                WRITE_TEXT => self.print_nl("<write> "),
+                                _ => self.print_nl("?"),
+                            }
+                            l = self.tally;
+                            self.tally = 0;
+                            self.selector = PSEUDO;
+                            self.trick_count = 1_000_000;
+                            let list = list.clone();
+                            self.show_token_list_magic(&list, Some(*pos), 100_000);
+                        }
+                    }
+                    self.selector = old;
+                    // §317
+                    if self.trick_count == 1_000_000 {
+                        self.set_trick_count();
+                    }
+                    let m = if self.tally < self.trick_count { self.tally - self.first_count } else { self.trick_count - self.first_count };
+                    let (p, n) = if l + self.first_count <= HALF_ERROR_LINE {
+                        (0, l + self.first_count)
+                    } else {
+                        self.print("...");
+                        (l + self.first_count - HALF_ERROR_LINE + 3, HALF_ERROR_LINE)
+                    };
+                    for q in p..self.first_count {
+                        let c = self.trick_buf[q % ERROR_LINE];
+                        self.print_char(c);
+                    }
+                    self.print_ln();
+                    for _ in 0..n {
+                        self.print_char(b' ');
+                    }
+                    let p = if m + n <= ERROR_LINE { self.first_count + m } else { self.first_count + (ERROR_LINE - n - 3) };
+                    for q in self.first_count..p {
+                        let c = self.trick_buf[q % ERROR_LINE];
+                        self.print_char(c);
+                    }
+                    if m + n > ERROR_LINE {
+                        self.print("...");
+                    }
+                    nn += 1;
+                }
+            } else if nn == ecl {
+                self.print_nl("...");
+                nn += 1;
+            }
+            let _ = is_file;
+            if bottom_line || base == 0 {
+                break;
+            }
+            base -= 1;
+        }
+    }
+
+    pub fn font_id_text(&self, f: usize) -> Vec<u8> {
+        self.cs_names[self.fonts[f].id_cs as usize].clone()
+    }
+
+    pub fn print_font_id(&mut self, f: usize) {
+        let t = self.font_id_text(f);
+        self.print_esc_bytes(&t);
+    }
+}

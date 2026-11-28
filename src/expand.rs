@@ -1,0 +1,653 @@
+//! Expansion: macros, \csname, \string, \the, \expandafter, \noexpand, \input (tex.web §366–§401).
+
+use crate::cmd::*;
+use crate::engine::{Engine, NEW_STRING};
+use crate::eqtb::int;
+use crate::input::*;
+use crate::token::*;
+use std::rc::Rc;
+
+impl Engine {
+    /// TeX's `expand` (§366).
+    pub fn expand(&mut self) {
+        let cv_backup = self.cur_val;
+        let cvl_backup = self.cur_val_level;
+        let radix_backup = self.radix;
+        let co_backup = self.cur_order;
+        let save_glue = self.cur_glue;
+        if self.cur_cmd < CALL {
+            if self.eq.int[int::TRACING_COMMANDS] > 1 {
+                self.show_cur_cmd_chr();
+            }
+            match self.cur_cmd {
+                TOP_BOT_MARK => {
+                    if let Some(m) = self.cur_mark[self.cur_chr as usize].clone() {
+                        self.begin_token_list(m, MARK_TEXT);
+                    }
+                }
+                EXPAND_AFTER => {
+                    self.get_token();
+                    let t = self.cur_tok;
+                    self.get_token();
+                    if self.cur_cmd > MAX_COMMAND {
+                        self.expand();
+                    } else {
+                        self.back_input();
+                    }
+                    self.cur_tok = t;
+                    self.back_input();
+                }
+                NO_EXPAND => {
+                    let save = self.scanner_status;
+                    self.scanner_status = NORMAL;
+                    self.get_token();
+                    self.scanner_status = save;
+                    let t = self.cur_tok;
+                    self.back_input();
+                    if let Token::Cs(_) = t {
+                        // put the dont_expand marker in front of the backed-up token
+                        if let Some(InputLevel::Toks { list, .. }) = self.input.last_mut() {
+                            *list = Rc::from(vec![Token::Cs(FROZEN_DONT_EXPAND), t]);
+                        }
+                    }
+                }
+                CS_NAME => self.cs_name(),
+                CONVERT => self.conv_toks(),
+                THE => {
+                    let toks = self.the_toks();
+                    self.ins_list(&toks);
+                }
+                IF_TEST => self.conditional(),
+                FI_OR_ELSE => {
+                    if self.cur_chr > self.if_limit {
+                        if self.if_limit == IF_CODE {
+                            self.insert_relax();
+                        } else {
+                            self.print_err("Extra ");
+                            self.print_cmd_chr(FI_OR_ELSE, self.cur_chr);
+                            self.error();
+                        }
+                    } else {
+                        while self.cur_chr != FI_CODE {
+                            self.pass_text();
+                        }
+                        self.pop_cond();
+                    }
+                }
+                INPUT => {
+                    if self.cur_chr > 0 {
+                        self.force_eof = true;
+                    } else if self.name_in_progress {
+                        self.insert_relax();
+                    } else {
+                        self.start_input();
+                    }
+                }
+                _ => {
+                    self.print_err("Undefined control sequence");
+                    self.help(&[
+                        "The control sequence at the end of the top line",
+                        "of your error message was never \\def'ed. If you have",
+                        "misspelled it (e.g., `\\hobx'), type `I' and the correct",
+                        "spelling (e.g., `I\\hbox'). Otherwise just continue,",
+                        "and I'll forget about whatever was undefined.",
+                    ]);
+                    self.error();
+                }
+            }
+        } else if self.cur_cmd < END_TEMPLATE {
+            self.macro_call();
+        } else {
+            self.cur_tok = Token::Cs(FROZEN_ENDV);
+            self.back_input();
+        }
+        self.cur_val = cv_backup;
+        self.cur_val_level = cvl_backup;
+        self.radix = radix_backup;
+        self.cur_order = co_backup;
+        self.cur_glue = save_glue;
+    }
+
+    pub fn insert_relax(&mut self) {
+        self.cur_tok = Token::Cs(self.cur_cs);
+        self.back_input();
+        self.cur_tok = Token::Cs(FROZEN_RELAX);
+        self.back_input();
+        if let Some(InputLevel::Toks { kind, .. }) = self.input.last_mut() {
+            *kind = INSERTED;
+        }
+    }
+
+    fn cs_name(&mut self) {
+        let mut name: Vec<u8> = Vec::new();
+        loop {
+            self.get_x_token();
+            if self.cur_cs != 0 {
+                break;
+            }
+            if self.cur_chr < 256 {
+                name.push(self.cur_chr as u8);
+            } else {
+                name.extend(char::from_u32(self.cur_chr).unwrap_or('?').to_string().bytes());
+            }
+        }
+        if self.cur_cmd != END_CS_NAME {
+            self.print_err("Missing ");
+            self.print_esc("endcsname");
+            self.print(" inserted");
+            self.back_input();
+            self.error();
+        }
+        let cs = self.intern(&name);
+        self.cur_cs = cs;
+        if matches!(self.eq.meaning[cs as usize], Meaning::Undefined) {
+            self.define_cs(cs, Meaning::Cmd(RELAX, 256), false);
+        }
+        self.cur_tok = Token::Cs(cs);
+        self.back_input();
+    }
+
+    /// Converts printed bytes to tokens (TeX's `str_toks`).
+    pub fn str_toks(s: &[u8]) -> Vec<Token> {
+        s.iter().map(|&c| if c == b' ' { SPACE_TOKEN } else { Token::Char(OTHER_CHAR, c as u32) }).collect()
+    }
+
+    /// Runs `f` with output going to a fresh string and returns that string.
+    pub fn capture<F: FnOnce(&mut Engine)>(&mut self, f: F) -> Vec<u8> {
+        let old = self.selector;
+        let saved = std::mem::take(&mut self.cur_string);
+        self.selector = NEW_STRING;
+        f(self);
+        self.selector = old;
+        std::mem::replace(&mut self.cur_string, saved)
+    }
+
+    fn conv_toks(&mut self) {
+        let c = self.cur_chr;
+        match c {
+            NUMBER_CODE | ROMAN_NUMERAL_CODE => self.scan_int(),
+            STRING_CODE | MEANING_CODE => {
+                let save = self.scanner_status;
+                self.scanner_status = NORMAL;
+                self.get_token();
+                self.scanner_status = save;
+            }
+            FONT_NAME_CODE => self.scan_font_ident(),
+            _ => {}
+        }
+        let s = self.capture(|e| match c {
+            NUMBER_CODE => e.print_int(e.cur_val as i64),
+            ROMAN_NUMERAL_CODE => e.print_roman_int(e.cur_val),
+            STRING_CODE => {
+                if e.cur_cs != 0 {
+                    e.sprint_cs(e.cur_cs);
+                } else {
+                    e.print_char(e.cur_chr as u8);
+                }
+            }
+            MEANING_CODE => e.print_meaning(),
+            FONT_NAME_CODE => {
+                let f = e.cur_val as usize;
+                let name = e.fonts[f].name.clone();
+                e.print_bytes(&name);
+                if e.fonts[f].size != e.fonts[f].dsize {
+                    e.print(" at ");
+                    e.print_scaled(e.fonts[f].size);
+                    e.print("pt");
+                }
+            }
+            _ => {
+                let j = e.job_name.clone();
+                e.print_bytes(&j);
+            }
+        });
+        let toks = Engine::str_toks(&s);
+        self.ins_list(&toks);
+    }
+
+    pub fn print_roman_int(&mut self, mut n: i32) {
+        let s = b"m2d5c2l5x2v5i";
+        let mut j = 0usize;
+        let mut v: i32 = 1000;
+        loop {
+            while n >= v {
+                self.print_char(s[j]);
+                n -= v;
+            }
+            if n <= 0 {
+                return;
+            }
+            let mut k = j + 2;
+            let mut u = v / (s[k - 1] - b'0') as i32;
+            if s[k - 1] == b'2' {
+                k += 2;
+                u /= (s[k - 1] - b'0') as i32;
+            }
+            if n + u >= v {
+                self.print_char(s[k]);
+                n += u;
+            } else {
+                j += 2;
+                v /= (s[j - 1] - b'0') as i32;
+            }
+        }
+    }
+
+    /// TeX's `the_toks` (§465).
+    pub fn the_toks(&mut self) -> Vec<Token> {
+        self.get_x_token();
+        self.scan_something_internal(TOK_VAL, false);
+        if self.cur_val_level >= IDENT_VAL {
+            if self.cur_val_level == IDENT_VAL {
+                let cs = self.fonts[self.cur_val as usize].id_cs;
+                return vec![Token::Cs(cs)];
+            }
+            return match &self.cur_toks {
+                Some(t) => t.to_vec(),
+                None => Vec::new(),
+            };
+        }
+        let lvl = self.cur_val_level;
+        let v = self.cur_val;
+        let g = self.cur_glue;
+        let s = self.capture(|e| match lvl {
+            INT_VAL => e.print_int(v as i64),
+            DIMEN_VAL => {
+                e.print_scaled(v);
+                e.print("pt");
+            }
+            GLUE_VAL => e.print_spec(&g, "pt"),
+            _ => e.print_spec(&g, "mu"),
+        });
+        Engine::str_toks(&s)
+    }
+
+    // ------------------------------------------------------------------
+    // Macro calls (§389–§401)
+
+    pub fn macro_call(&mut self) {
+        let save_scanner_status = self.scanner_status;
+        let save_warning_index = self.warning_index;
+        self.warning_index = self.cur_cs;
+        let mac = self.cur_mac.clone().expect("macro_call without macro");
+        let toks = &mac.toks;
+        let mut r = 0usize;
+        let mut n = 0usize;
+        let mut pstack: Vec<TokList> = Vec::new();
+        if self.eq.int[int::TRACING_MACROS] > 0 {
+            let old = self.begin_diagnostic();
+            self.print_ln();
+            self.print_cs(self.warning_index);
+            self.token_show(&mac.toks);
+            self.end_diagnostic(false, old);
+        }
+        if toks[r] != Token::Char(END_MATCH, 0) {
+            self.scanner_status = MATCHING;
+            let mut unbalance: i32 = 0;
+            self.long_state = if mac.long { LONG_CALL } else { CALL };
+            let par_token = Token::Cs(self.par_cs);
+            let mut match_chr: u32 = 0;
+            loop {
+                let mut cur: Vec<Token> = Vec::new();
+                let mut s: Option<usize>;
+                let mut m: usize = 0;
+                let mut rbrace_ptr: usize = 0;
+                if let Token::Char(MATCH, c) = toks[r] {
+                    match_chr = c;
+                    r += 1;
+                    s = Some(r);
+                } else {
+                    s = None;
+                }
+                // Scan a parameter until its delimiter string has been found (§392)
+                'cont: loop {
+                    self.get_token();
+                    if self.stop_requested {
+                        self.scanner_status = save_scanner_status;
+                        self.warning_index = save_warning_index;
+                        return;
+                    }
+                    if self.cur_tok == toks[r] {
+                        // §394
+                        r += 1;
+                        if matches!(toks[r], Token::Char(MATCH, _) | Token::Char(END_MATCH, 0)) {
+                            if self.cur_tok.is_left_brace() {
+                                self.align_state -= 1;
+                            }
+                            break 'cont;
+                        }
+                        continue 'cont;
+                    }
+                    // §397: contribute the recently matched tokens
+                    if s != Some(r) {
+                        match s {
+                            None => {
+                                self.print_err("Use of ");
+                                self.sprint_cs(self.warning_index);
+                                self.print(" doesn't match its definition");
+                                self.error();
+                                self.scanner_status = save_scanner_status;
+                                self.warning_index = save_warning_index;
+                                return;
+                            }
+                            Some(s0) => {
+                                let mut t = s0;
+                                loop {
+                                    cur.push(toks[t]);
+                                    m += 1;
+                                    let mut u = t + 1;
+                                    let mut v = s0;
+                                    loop {
+                                        if u == r {
+                                            if self.cur_tok != toks[v] {
+                                                break;
+                                            }
+                                            r = v + 1;
+                                            continue 'cont;
+                                        }
+                                        if toks[u] != toks[v] {
+                                            break;
+                                        }
+                                        u += 1;
+                                        v += 1;
+                                    }
+                                    t += 1;
+                                    if t == r {
+                                        break;
+                                    }
+                                }
+                                r = s0;
+                            }
+                        }
+                    }
+                    if self.cur_tok == par_token && self.long_state != LONG_CALL {
+                        self.report_runaway_argument(&mut unbalance);
+                        self.scanner_status = save_scanner_status;
+                        self.warning_index = save_warning_index;
+                        return;
+                    }
+                    if self.cur_tok.is_brace() {
+                        if self.cur_tok.is_left_brace() {
+                            // §399: contribute an entire group
+                            unbalance = 1;
+                            loop {
+                                cur.push(self.cur_tok);
+                                self.get_token();
+                                if self.stop_requested {
+                                    return;
+                                }
+                                if self.cur_tok == par_token && self.long_state != LONG_CALL {
+                                    self.report_runaway_argument(&mut unbalance);
+                                    self.scanner_status = save_scanner_status;
+                                    self.warning_index = save_warning_index;
+                                    return;
+                                }
+                                if self.cur_tok.is_brace() {
+                                    if self.cur_tok.is_left_brace() {
+                                        unbalance += 1;
+                                    } else {
+                                        unbalance -= 1;
+                                        if unbalance == 0 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            rbrace_ptr = cur.len();
+                            cur.push(self.cur_tok);
+                        } else {
+                            // §395: extra right brace
+                            self.back_input();
+                            self.print_err("Argument of ");
+                            self.sprint_cs(self.warning_index);
+                            self.print(" has an extra }");
+                            self.align_state += 1;
+                            self.long_state = CALL;
+                            self.cur_tok = par_token;
+                            self.ins_token(par_token);
+                            self.error();
+                            continue 'cont;
+                        }
+                    } else {
+                        // §393
+                        if self.cur_tok == SPACE_TOKEN && matches!(toks[r], Token::Char(MATCH, _) | Token::Char(END_MATCH, 0)) {
+                            continue 'cont;
+                        }
+                        cur.push(self.cur_tok);
+                    }
+                    m += 1;
+                    if !matches!(toks[r], Token::Char(MATCH, _) | Token::Char(END_MATCH, 0)) {
+                        continue 'cont;
+                    }
+                    break 'cont;
+                }
+                // found:
+                if s.is_some() {
+                    // §400: tidy up the parameter
+                    let list: Vec<Token> = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
+                        cur[1..cur.len() - 1].to_vec()
+                    } else {
+                        cur
+                    };
+                    if self.eq.int[int::TRACING_MACROS] > 0 {
+                        let old = self.begin_diagnostic();
+                        self.print_nl("");
+                        self.print_ch(match_chr);
+                        self.print_int(n as i64 + 1);
+                        self.print("<-");
+                        self.show_token_list(&list, 1000);
+                        self.end_diagnostic(false, old);
+                    }
+                    pstack.push(Rc::from(list));
+                    n += 1;
+                }
+                s = None;
+                let _ = s;
+                if toks[r] == Token::Char(END_MATCH, 0) {
+                    break;
+                }
+            }
+        }
+        // §390: feed the macro body and its parameters to the scanner
+        while self.top_is_finished_nonv() {
+            self.end_token_list();
+        }
+        let ps = self.param_stack.len();
+        self.param_stack.extend(pstack);
+        let _ = n;
+        let body_start = mac.body;
+        let list: TokList = Rc::from(&mac.toks[..]);
+        self.begin_macro(list, body_start, ps, self.warning_index);
+        self.scanner_status = save_scanner_status;
+        self.warning_index = save_warning_index;
+    }
+
+    fn top_is_finished_nonv(&self) -> bool {
+        match self.input.last() {
+            Some(InputLevel::Toks { list, pos, kind, .. }) => *pos >= list.len() && *kind != V_TEMPLATE,
+            _ => false,
+        }
+    }
+
+    fn report_runaway_argument(&mut self, unbalance: &mut i32) {
+        if self.long_state == CALL {
+            self.runaway();
+            self.print_err("Paragraph ended before ");
+            self.sprint_cs(self.warning_index);
+            self.print(" was complete");
+            self.back_input();
+            self.error();
+        }
+        self.align_state -= *unbalance;
+    }
+
+    // ------------------------------------------------------------------
+    // Displaying token lists (§292–§296)
+
+    pub fn show_token_list(&mut self, toks: &[Token], limit: usize) {
+        self.show_token_list_magic(toks, None, limit)
+    }
+
+    /// TeX's `show_token_list(p, q, l)` (§292): `magic` is the position where the
+    /// second context line starts; output stops once `limit` characters were shown.
+    pub fn show_token_list_magic(&mut self, toks: &[Token], magic: Option<usize>, limit: usize) {
+        let mut match_chr: u32 = b'#' as u32;
+        let mut n: u8 = b'0';
+        self.tally = 0;
+        for (i, &t) in toks.iter().enumerate() {
+            if self.tally >= limit {
+                self.print_esc("ETC.");
+                return;
+            }
+            if magic == Some(i) {
+                self.first_count = self.tally;
+                self.trick_count = (self.tally + 1 + crate::engine::ERROR_LINE - crate::engine::HALF_ERROR_LINE).max(crate::engine::ERROR_LINE);
+            }
+            match t {
+                Token::Cs(p) => self.print_cs(p),
+                Token::Char(m, c) => match m {
+                    LEFT_BRACE | RIGHT_BRACE | MATH_SHIFT | TAB_MARK | SUP_MARK | SUB_MARK | SPACER | LETTER | OTHER_CHAR => self.print_ch(c),
+                    MAC_PARAM => {
+                        self.print_ch(c);
+                        self.print_ch(c);
+                    }
+                    OUT_PARAM => {
+                        self.print_ch(match_chr);
+                        if c <= 9 {
+                            self.print_char(b'0' + c as u8);
+                        } else {
+                            self.print_char(b'!');
+                            return;
+                        }
+                    }
+                    MATCH => {
+                        match_chr = c;
+                        self.print_ch(c);
+                        n += 1;
+                        self.print_char(n);
+                        if n > b'9' {
+                            return;
+                        }
+                    }
+                    END_MATCH => self.print("->"),
+                    _ => self.print_esc("BAD."),
+                },
+            }
+        }
+    }
+
+    pub fn token_show(&mut self, toks: &[Token]) {
+        self.show_token_list(toks, 10_000_000);
+    }
+
+    /// TeX's `print_meaning` for the current command (§296).
+    pub fn print_meaning(&mut self) {
+        self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        if self.cur_cmd >= CALL && self.cur_cmd <= LONG_OUTER_CALL {
+            self.print_char(b':');
+            self.print_ln();
+            if let Some(m) = self.cur_mac.clone() {
+                let t = m.toks.clone();
+                self.token_show(&t);
+            }
+        } else if self.cur_cmd == TOP_BOT_MARK {
+            self.print_char(b':');
+            self.print_ln();
+            if let Some(m) = self.cur_mark[self.cur_chr as usize].clone() {
+                self.token_show(&m);
+            }
+        }
+    }
+
+    pub fn show_cur_cmd_chr(&mut self) {
+        let old = self.begin_diagnostic();
+        self.print_nl("{");
+        if self.mode() != self.shown_mode {
+            self.print_mode(self.mode());
+            self.print(": ");
+            self.shown_mode = self.mode();
+        }
+        self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        self.print_char(b'}');
+        self.end_diagnostic(false, old);
+    }
+
+    // ------------------------------------------------------------------
+    // \input (§537)
+
+    pub fn start_input(&mut self) {
+        let name = self.scan_file_name();
+        let name_s = String::from_utf8_lossy(&name).to_string();
+        let path = self.finder.find(&name_s, ".tex", "tex/");
+        let Some(path) = path else {
+            self.print_err("I can't find file `");
+            self.print_bytes(&name);
+            self.print("'.");
+            self.show_context();
+            self.print_nl("Please type another input file name");
+            self.fatal_error("*** (job aborted, file error in nonstop mode)");
+            return;
+        };
+        let data = match self.read_source(&path) {
+            Ok(d) => d,
+            Err(_) => {
+                self.print_err("I can't read file `");
+                self.print_bytes(&name);
+                self.print("'");
+                self.error();
+                return;
+            }
+        };
+        if !self.jobname_set {
+            self.jobname_set = true;
+            let stem = path.file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_default();
+            self.job_name = stem;
+        }
+        let shown = if path.starts_with(&self.finder.cwd) {
+            path.strip_prefix(&self.finder.cwd).map(|p| format!("./{}", p.display())).unwrap_or_default()
+        } else {
+            path.display().to_string()
+        };
+        if self.term_offset + shown.len() > crate::engine::MAX_PRINT_LINE - 2 {
+            self.print_ln();
+        } else if self.term_offset > 0 || self.file_offset > 0 {
+            self.print_char(b' ');
+        }
+        self.print_char(b'(');
+        self.open_parens += 1;
+        self.slow_print(shown.as_bytes());
+        self.flush_terminal();
+        let src = self.register_source(&path);
+        self.push_file(shown, data, src);
+    }
+
+    /// TeX's `scan_file_name` (§526), returning the name.
+    pub fn scan_file_name(&mut self) -> Vec<u8> {
+        self.name_in_progress = true;
+        let mut name = Vec::new();
+        loop {
+            self.get_x_token();
+            if self.cur_cmd != SPACER {
+                break;
+            }
+        }
+        let mut quoted = false;
+        loop {
+            if self.cur_cmd > OTHER_CHAR || self.cur_chr > 255 {
+                self.back_input();
+                break;
+            }
+            let c = self.cur_chr as u8;
+            if c == b'"' {
+                quoted = !quoted;
+            } else if c == b' ' && !quoted {
+                break;
+            } else {
+                name.push(c);
+            }
+            self.get_x_token();
+        }
+        self.name_in_progress = false;
+        name
+    }
+}

@@ -1,0 +1,29 @@
+% Expansion, conditionals, registers, \show and friends.
+\def\a#1#2{(#1,#2)}\def\b{\a x}
+\message{\b y and \a{long arg}{z}}
+\show\a \show\b \show\par \show\relax \show a \show\undefined
+\count255=17 \multiply\count255 by 3 \advance\count255 -1 \divide\count255 2
+\showthe\count255
+\dimen0=1.5pt \dimen1=3\dimen0 \showthe\dimen1
+\skip3=1pt plus 2fil minus 3fill \showthe\skip3
+\toks0={hello \world} \showthe\toks0
+\edef\c{\the\count255\romannumeral 1984 \number`\A \string\foo}\show\c
+\ifnum\count255>20 \message{big}\else\message{small}\fi
+\ifdim\dimen1<5pt \message{lt}\fi
+\ifx\a\b\message{same}\else\message{different}\fi
+\if aa\message{chars}\fi \ifcat a1\else\message{cat}\fi
+\ifcase 2 zero\or one\or \message{two}\else other\fi
+\expandafter\def\csname x y\endcsname{xy}\expandafter\show\csname x y\endcsname
+\uppercase{\message{upper}}\lowercase{\message{LOWER}}
+\begingroup \count1=5 \global\count2=6 \endgroup \showthe\count1 \showthe\count2
+\let\d=\a \show\d \futurelet\e\relax x\show\e
+\chardef\f=65 \show\f \mathchardef\g="7161 \show\g \countdef\h=7 \show\h
+\font\big=cmr10 at 12pt \show\big \showthe\fontdimen6\big
+\immediate\write16{Written: \the\count255}
+\newcount\mycount \mycount=\count255 \showthe\mycount
+\loop\ifnum\mycount>21 \advance\mycount -1 \message{\the\mycount}\repeat
+\setbox0=\hbox{Box} \showbox0 \showthe\wd0
+\undefinedcommand
+\hskip 3 cm
+\showlists
+\bye

@@ -1,0 +1,20 @@
+[package]
+name = "instantex"
+version = "0.1.0"
+edition = "2021"
+description = "A fast, incremental TeX engine written in Rust"
+license = "Apache-2.0"
+repository = "https://github.com/liu-bodong/InstanTeX"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "instantex"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[profile.release]
+debug = 1

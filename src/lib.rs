@@ -1,0 +1,33 @@
+//! InstanTeX: a TeX engine in Rust.
+//!
+//! The engine follows tex.web closely so that documents typeset exactly as they do
+//! with Knuth's TeX, while the data structures are designed for speed and for
+//! incremental recompilation (cloneable state, shared token lists).
+
+pub mod align;
+pub mod arith;
+pub mod cmd;
+pub mod cond;
+pub mod engine;
+pub mod eqtb;
+pub mod expand;
+pub mod files;
+pub mod fxhash;
+pub mod hyph;
+pub mod input;
+pub mod linebreak;
+pub mod maincontrol;
+pub mod math;
+pub mod node;
+pub mod pack;
+pub mod page;
+pub mod pdf;
+pub mod prefixed;
+pub mod primitives;
+pub mod scan;
+pub mod show;
+pub mod tfm;
+pub mod token;
+
+pub use engine::Engine;
+pub use files::FileFinder;
