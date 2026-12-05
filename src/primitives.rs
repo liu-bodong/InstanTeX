@@ -8,17 +8,17 @@ use crate::token::*;
 use std::rc::Rc;
 
 pub fn init_primitives(e: &mut Engine) {
-    for (i, n) in int::NAMES.iter().enumerate() {
+    for (i, n) in int::NAMES[..int::TEX_COUNT].iter().enumerate() {
         e.primitive(n, ASSIGN_INT, i as u32);
     }
-    for (i, n) in dimen::NAMES.iter().enumerate() {
+    for (i, n) in dimen::NAMES[..dimen::TEX_COUNT].iter().enumerate() {
         e.primitive(n, ASSIGN_DIMEN, i as u32);
     }
     for (i, n) in glue::NAMES.iter().enumerate() {
         let cmd = if i >= glue::THIN_MU_SKIP { ASSIGN_MU_GLUE } else { ASSIGN_GLUE };
         e.primitive(n, cmd, i as u32);
     }
-    for (i, n) in toks::NAMES.iter().enumerate() {
+    for (i, n) in toks::NAMES[..toks::TEX_COUNT].iter().enumerate() {
         e.primitive(n, ASSIGN_TOKS, i as u32);
     }
     let p = |e: &mut Engine, n: &'static str, c: u8, ch: u32| e.primitive(n, c, ch);

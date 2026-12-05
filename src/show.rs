@@ -106,6 +106,9 @@ impl Engine {
                     self.print(", shifted ");
                     self.print_scaled(b.shift);
                 }
+                if self.etex && b.lr == DLIST && matches!(p, Node::HList(_)) {
+                    self.print(", display");
+                }
                 self.node_list_display(&b.list);
             }
             Node::Rule { width, height, depth } => {

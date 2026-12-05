@@ -64,19 +64,35 @@ impl Engine {
             }
             if self.cur_cmd <= MAX_NON_PREFIXED_COMMAND {
                 self.print_err("You can't use a prefix with `");
-                self.help(&[r#"I'll pretend you didn't say \long or \outer or \global."#]);
+                if self.etex {
+                    self.help(&[r#"I'll pretend you didn't say \long or \outer or \global or \protected."#]);
+                } else {
+                    self.help(&[r#"I'll pretend you didn't say \long or \outer or \global."#]);
+                }
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.print_char(b'\'');
                 self.back_error();
                 return;
             }
+            if self.eq.int[int::TRACING_COMMANDS] > 2 && self.etex {
+                self.show_cur_cmd_chr();
+            }
         }
-        if self.cur_cmd != DEF && a % 4 != 0 && (a & 8) == 0 {
+        let protected = a >= 8;
+        if protected {
+            a -= 8;
+        }
+        if self.cur_cmd != DEF && (a % 4 != 0 || protected) {
             self.print_err("You can't use `");
             self.help(&[r#"I'll pretend you didn't say \long or \outer here."#]);
             self.print_esc("long");
             self.print("' or `");
             self.print_esc("outer");
+            if self.etex {
+                self.help(&[r#"I'll pretend you didn't say \long or \outer or \protected here."#]);
+                self.print("' or `");
+                self.print_esc("protected");
+            }
             self.print("' with `");
             self.print_cmd_chr(self.cur_cmd, self.cur_chr);
             self.print_char(b'\'');
@@ -107,7 +123,7 @@ impl Engine {
                 self.get_r_token();
                 let p = self.cur_cs;
                 let (toks, body) = self.scan_toks(true, e);
-                let m = Macro { long: a & 1 != 0, outer: a & 2 != 0, protected: a & 8 != 0, toks, body };
+                let m = Macro { long: a & 1 != 0, outer: a & 2 != 0, protected, toks, body };
                 self.define_cs(p, Meaning::Macro(Rc::new(m)), global);
             }
             LET => {

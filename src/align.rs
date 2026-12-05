@@ -446,7 +446,8 @@ fn fin_align(e: &mut Engine) {
     }
     let g = e.unsave();
     let (spec, dim) = (g.saved[1] as u8, g.saved[2]);
-    let o = if e.nest.last().map(|n| n.mode) == Some(MMODE) { e.eq.dimen[dimen::DISPLAY_INDENT] } else { 0 };
+    let in_display = e.nest.last().map(|n| n.mode) == Some(MMODE);
+    let o = if in_display { e.eq.dimen[dimen::DISPLAY_INDENT] } else { 0 };
     // §801: column widths
     let mut a = e.align.take().unwrap();
     let nrec = a.records.len();
@@ -513,7 +514,7 @@ fn fin_align(e: &mut Engine) {
     let mut out = Vec::with_capacity(list.len());
     for q in list {
         match q {
-            Node::Unset(row) => out.push(set_row(&p, *row, o, valign)),
+            Node::Unset(row) => out.push(set_row(&p, *row, o, valign, in_display)),
             Node::Rule { mut width, mut height, mut depth } => {
                 // §806
                 if width == NULL_FLAG {
@@ -571,10 +572,13 @@ fn fin_align(e: &mut Engine) {
 }
 
 /// §807–§810: turns an unset row into a box whose columns line up with `p`.
-fn set_row(p: &BoxNode, row: Unset, o: Scaled, valign: bool) -> Node {
+fn set_row(p: &BoxNode, row: Unset, o: Scaled, valign: bool, in_display: bool) -> Node {
     let mut q = row.b;
     if !valign {
         q.width = p.width;
+        if in_display {
+            q.lr = DLIST;
+        }
     } else {
         q.height = p.height;
     }

@@ -180,6 +180,8 @@ pub struct Engine {
     /// Help lines for the next error, in display order.
     pub help: Vec<String>,
     pub use_err_help: bool,
+    /// e-TeX extended mode (with pdfTeX's primitives), as `pdftex -etex`.
+    pub etex: bool,
     /// The token list being built by the current scanner, shown by `runaway` (TeX's temp_head/def_ref/hold_head).
     pub scan_buf: Vec<Token>,
     pub long_help_seen: bool,
@@ -289,6 +291,7 @@ impl Engine {
             align: None,
             help: Vec::new(),
             use_err_help: false,
+            etex: false,
             scan_buf: Vec::new(),
             long_help_seen: false,
             tally: 0,

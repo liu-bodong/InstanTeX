@@ -553,13 +553,18 @@ impl Engine {
                     Some((1238, 1157))
                 } else if self.scan_keyword("cc") {
                     Some((14856, 1157))
+                } else if self.etex && self.scan_keyword("nd") {
+                    Some((685, 642))
+                } else if self.etex && self.scan_keyword("nc") {
+                    Some((1370, 107))
                 } else if self.scan_keyword("sp") {
                     // done: no fraction
                     self.scan_optional_space();
                     break 'attach_sign;
                 } else {
                     self.print_err("Illegal unit of measure (");
-                    self.help(&[r#"Dimensions can be in units of em, ex, in, pt, pc,"#, r#"cm, mm, dd, cc, bp, or sp; but yours is a new one!"#, r#"I'll assume that you meant to say pt, for printer's points."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
+                    let units = if self.etex { "cm, mm, dd, cc, nd, nc, bp, or sp; but yours is a new one!" } else { "cm, mm, dd, cc, bp, or sp; but yours is a new one!" };
+                    self.help(&[r#"Dimensions can be in units of em, ex, in, pt, pc,"#, units, r#"I'll assume that you meant to say pt, for printer's points."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
                     self.print("pt inserted)");
                     self.error();
                     None
@@ -662,6 +667,7 @@ impl Engine {
         if self.cur_val < 0 || self.cur_val > max {
             self.print_err(msg);
             let h: &[&str] = match msg {
+                "Bad register code" if max > 255 => &["A register number must be between 0 and 32767.", "I changed this one to zero."],
                 "Bad register code" => &["A register number must be between 0 and 255.", "I changed this one to zero."],
                 "Bad character code" => &["A character number must be between 0 and 255.", "I changed this one to zero."],
                 "Bad mathchar" => &["A mathchar number must be between 0 and 32767.", "I changed this one to zero."],
@@ -681,7 +687,8 @@ impl Engine {
         self.scan_limited_int(255, "Bad register code");
     }
     pub fn scan_register_num(&mut self) {
-        self.scan_limited_int(eqtb::NUM_REGS as i32 - 1, "Bad register code");
+        let max = if self.etex { eqtb::NUM_REGS as i32 - 1 } else { 255 };
+        self.scan_limited_int(max, "Bad register code");
     }
     pub fn scan_char_num(&mut self) {
         self.scan_limited_int(255, "Bad character code");

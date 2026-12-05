@@ -10,6 +10,7 @@ pub mod cmd;
 pub mod cond;
 pub mod engine;
 pub mod eqtb;
+pub mod etex;
 pub mod expand;
 pub mod files;
 pub mod fxhash;

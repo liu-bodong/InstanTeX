@@ -1587,7 +1587,9 @@ impl Engine {
         if self.mode() == -m {
             self.check_dollar_follows();
             let hl = self.mlist_to_hlist(p, TEXT_STYLE, false);
-            a = Some(self.hpack(hl, 0, ADDITIONAL));
+            let mut ab = self.hpack(hl, 0, ADDITIONAL);
+            ab.lr = DLIST;
+            a = Some(ab);
             let g = self.unsave();
             if g.saved.first() == Some(&1) {
                 l = true;
@@ -1643,6 +1645,7 @@ impl Engine {
             w = b.width;
         }
         // §1202
+        b.lr = DLIST;
         let mut d = half(z - w);
         if e > 0 && d < 2 * e {
             d = half(z - w - e);

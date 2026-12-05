@@ -57,6 +57,8 @@ pub struct BoxNode {
     pub glue_order: u8,
     pub glue_sign: u8,
     pub glue_set: f64,
+    /// e-TeX's `box_lr`: 0, `REVERSED` or `DLIST` (a box made in display math mode).
+    pub lr: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -243,6 +245,9 @@ impl Node {
         }
     }
 }
+
+pub const REVERSED: u8 = 1;
+pub const DLIST: u8 = 2;
 
 pub fn new_null_box() -> BoxNode {
     BoxNode::default()

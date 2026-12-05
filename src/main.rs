@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 fn usage() -> ! {
-    eprintln!("usage: instantex [--ini] [--no-pdf] [--quiet] FILE[.tex]");
+    eprintln!("usage: instantex [--ini] [--etex] [--jobname NAME] [--no-pdf] [--quiet] FILE[.tex]");
     eprintln!("  Typesets FILE with plain TeX (loaded from plain.tex unless --ini) and writes FILE.pdf and FILE.log.");
+    eprintln!("  --etex enters e-TeX extended mode with pdfTeX's primitives, as `pdftex -etex` does.");
     std::process::exit(2);
 }
 
@@ -12,10 +13,15 @@ fn main() {
     let mut ini = false;
     let mut pdf = true;
     let mut quiet = false;
+    let mut etex = false;
+    let mut jobname: Option<String> = None;
     let mut file: Option<String> = None;
-    for a in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--ini" => ini = true,
+            "--etex" => etex = true,
+            "--jobname" => jobname = Some(args.next().unwrap_or_else(|| usage())),
             "--no-pdf" => pdf = false,
             "--quiet" | "-q" => quiet = true,
             "-h" | "--help" => usage(),
@@ -29,7 +35,10 @@ fn main() {
     let finder = FileFinder::new(cwd.clone());
     let mut e = Engine::new(finder);
     e.echo_terminal = !quiet;
-    let stem = PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "texput".into());
+    if etex {
+        instantex::etex::enter_extended_mode(&mut e);
+    }
+    let stem = jobname.unwrap_or_else(|| PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "texput".into()));
     e.job_name = stem.clone().into_bytes();
     e.jobname_set = true;
     let mut first = String::new();
@@ -64,7 +73,8 @@ fn main() {
     e.print_ln();
     e.flush_terminal();
     let log = cwd.join(format!("{stem}.log"));
-    let mut full = format!("This is InstanTeX, Version {}\n**{}\n", env!("CARGO_PKG_VERSION"), first).into_bytes();
+    let mode = if etex { "entering extended mode\n" } else { "" };
+    let mut full = format!("This is InstanTeX, Version {}\n{mode}**{}\n", env!("CARGO_PKG_VERSION"), first).into_bytes();
     full.extend_from_slice(&e.log);
     let _ = std::fs::write(&log, &full);
     if !quiet {
