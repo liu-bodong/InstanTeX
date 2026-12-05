@@ -35,7 +35,7 @@ impl Engine {
         self.show_prefix.pop();
     }
 
-    fn show_node_list(&mut self, list: &[Node]) {
+    pub(crate) fn show_node_list(&mut self, list: &[Node]) {
         if self.show_prefix.len() as i32 > self.depth_threshold {
             if !list.is_empty() {
                 self.print(" []");

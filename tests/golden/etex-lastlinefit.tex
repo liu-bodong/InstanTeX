@@ -1,0 +1,14 @@
+\tracingonline1 \showboxdepth 100 \showboxbreadth 1000
+\hsize 200pt \parfillskip 0pt plus 1fil
+\def\text{This is some text that will be broken into lines, and we want to see how the last line comes out when its width is adjusted to look like the others.}
+\lastlinefit=500
+\setbox0\vbox{\tracingparagraphs1 \text\par}\showbox0
+\lastlinefit=1000
+\setbox0\vbox{\text\par}\showbox0
+\lastlinefit=1000 \parfillskip 0pt plus 1fill
+\setbox0\vbox{\text\ and some more words here.\par}\showbox0
+\setbox0\vbox{\leftskip 0pt plus 1fil \text\par}\showbox0
+\lastlinefit=200 \parfillskip 0pt plus 1fil
+\setbox0\vbox{\hsize 150pt \tolerance 9999 \tracingparagraphs1 \text\par}\showbox0
+\setbox0\vbox{Short.\par}\showbox0
+\end

@@ -535,10 +535,17 @@ impl Engine {
 
     pub fn eq_define(&mut self, slot: Slot, v: Value, global: bool) {
         if global {
+            self.assign_trace(slot, "globally changing");
             self.eq.swap(slot, v);
             self.eq.set_level(slot, 1);
+            self.assign_trace(slot, "into");
             return;
         }
+        if self.etex && self.is_reassignment(slot, &v) {
+            self.assign_trace(slot, "reassigning");
+            return;
+        }
+        self.assign_trace(slot, "changing");
         let l = self.eq.level(slot);
         if l == self.cur_level {
             self.eq.swap(slot, v);
@@ -549,6 +556,7 @@ impl Engine {
             }
             self.eq.set_level(slot, self.cur_level);
         }
+        self.assign_trace(slot, "into");
     }
 
     pub fn define_cs(&mut self, cs: u32, m: Meaning, global: bool) {
@@ -578,7 +586,22 @@ impl Engine {
         let g = self.groups.pop().expect("unsave without group");
         let code = self.cur_group;
         let mut tokens = Vec::new();
+        let tracing = self.eq.int[crate::eqtb::int::TRACING_RESTORES] > 0;
+        // e-TeX restores registers above 255 together, at the place of the
+        // group's first such save, most recent first.
+        let mut lowest_sparse = None;
+        if self.etex && tracing {
+            for (i, s) in self.save_stack.iter().enumerate().rev() {
+                match s {
+                    SaveEntry::Boundary { .. } => break,
+                    SaveEntry::Restore { slot, .. } if Engine::is_sparse(*slot) => lowest_sparse = Some(i),
+                    _ => {}
+                }
+            }
+        }
+        let mut sparse: Vec<(Slot, bool)> = Vec::new();
         loop {
+            let idx = self.save_stack.len().wrapping_sub(1);
             match self.save_stack.pop() {
                 None => break,
                 Some(SaveEntry::Boundary { group, .. }) => {
@@ -587,11 +610,22 @@ impl Engine {
                 }
                 Some(SaveEntry::InsertToken(t)) => tokens.push(t),
                 Some(SaveEntry::Restore { slot, value, level }) => {
-                    if self.eq.level(slot) == 1 {
-                        // the value was assigned globally: retain it
-                    } else {
+                    let retained = self.eq.level(slot) == 1;
+                    if !retained {
                         self.eq.swap(slot, value);
                         self.eq.set_level(slot, level);
+                    }
+                    if tracing {
+                        if lowest_sparse.is_some() && Engine::is_sparse(slot) {
+                            sparse.push((slot, retained));
+                            if Some(idx) == lowest_sparse {
+                                for (s, r) in std::mem::take(&mut sparse) {
+                                    self.restore_trace(s, if r { "retaining" } else { "restoring" });
+                                }
+                            }
+                        } else {
+                            self.restore_trace(slot, if retained { "retaining" } else { "restoring" });
+                        }
                     }
                 }
             }

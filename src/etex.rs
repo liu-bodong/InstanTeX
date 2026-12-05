@@ -585,7 +585,7 @@ fn quotient(n: i32, d: i32, err: &mut bool) -> i32 {
 }
 
 /// e-TeX's `fract`: round(x*n/d), or an error if the result exceeds `max_answer`.
-fn fract(x: i32, n: i32, d: i32, max_answer: i32, err: &mut bool) -> i32 {
+pub(crate) fn fract(x: i32, n: i32, d: i32, max_answer: i32, err: &mut bool) -> i32 {
     if d == 0 {
         *err = true;
         return 0;

@@ -51,9 +51,16 @@ fn main() {
             e.eq.dimen[dimen::PDF_V_ORIGIN] = 4736286;
         }
     }
-    let stem = jobname.unwrap_or_else(|| PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "texput".into()));
-    e.job_name = stem.clone().into_bytes();
-    e.jobname_set = true;
+    // A first line that starts with a command takes the job name from the
+    // first \input, as TeX does; otherwise it is the file's name.
+    let from_input = jobname.is_none() && (file.starts_with('\\') || file.starts_with('&'));
+    if let Some(j) = &jobname {
+        e.job_name = j.clone().into_bytes();
+        e.jobname_set = true;
+    } else if !from_input {
+        e.job_name = PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_else(|| b"texput".to_vec());
+        e.jobname_set = true;
+    }
     let mut first = String::new();
     if !ini {
         first.push_str("\\input plain ");
@@ -67,6 +74,10 @@ fn main() {
     e.push_terminal(first.as_bytes());
     e.main_control();
     e.final_cleanup();
+    if !e.jobname_set {
+        e.job_name = b"texput".to_vec();
+    }
+    let stem = String::from_utf8_lossy(&e.job_name).into_owned();
     let pages = e.shipped.len();
     let mut pdf_bytes = 0;
     if pdf && pages > 0 {

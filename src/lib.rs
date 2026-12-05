@@ -31,6 +31,7 @@ pub mod primitives;
 pub mod scan;
 pub mod show;
 pub mod tfm;
+pub mod trace;
 pub mod token;
 
 pub use engine::Engine;

@@ -1,0 +1,9 @@
+\tracingonline1 \tracingrestores1
+{\count1=5 \dimen2=3pt \skip3=1pt plus 2fil \muskip4=3mu \toks5={abc}
+ \def\a{xyz}\let\b\relax \catcode`\Q=11 \lccode`\Q=`q \mathcode`\Q="7151 \delcode`\Q="123456
+ \baselineskip=14pt \parindent=5pt \tolerance=300 \everypar{e}\thinmuskip=2mu
+ \setbox6=\hbox{a}\tenbf \textfont3=\tenrm \parshape 1 1pt 2pt \global\count7=1 \count7=2
+ \def\long#1#2{a very long macro body that goes on and on #1 #2}\let\par\relax}
+{\count1=1 {\count1=2 \global\count1=3 }\count1=4 }
+{\setbox0\hbox{}\setbox0\box1 \global\setbox2\hbox{}}
+\end
