@@ -1,0 +1,18 @@
+% Alignment error recovery.
+\tracingonline=1 \showboxdepth=10 \showboxbreadth=100
+a&b\par
+\halign{#&#\cr a&b&c\cr}
+\halign{x&#\cr a&b\cr}
+\halign{#&##\cr a&b\cr}
+\halign{#\cr a\span b\cr}
+\halign{#\cr a}
+\halign{#\cr \noalign{x}\omit\omit a\cr}
+\halign{\span\undefined #\cr a\cr}
+\setbox0\vbox{\halign{#\cr a\cr b}}\showbox0
+\setbox0\hbox{\halign{#\cr}}
+$$a\halign{#\cr x\cr}$$
+$$\halign{#\cr x\cr}b$$
+\halign{#\cr \cr\crcr x\cr\crcr}
+\halign{#\cr {x&y}\cr}
+\valign{#\cr a\cr}
+\end

@@ -1,0 +1,34 @@
+% General error recovery: one line per error path, checked against TeX's help texts.
+\tracingonline=1
+\errmessage{first}\errmessage{second}
+{\errhelp{Custom help here.}\errmessage{with help}}
+\count300=1 \catcode`\a=16 \mathchardef\x="10000
+\def\a#2{} \def\b#1#2#3#4#5#6#7#8#9#0{} \def\c}{}
+\def\d#1{#1}\d}
+\def\e.{}\e x
+\endcsname \or \fi
+\hskip 1fillll \hskip 1zz \dimen0=20000pt
+\count0=99999999999
+\long\relax \global\par \outer\count0=1
+\vrule\hbox{\vrule}\hrule
+\setbox0=\hbox{\hrule}
+\insert255{} \vsplit0 x
+\font\f=nonexistentfont
+\fontdimen99\tenrm=1pt
+\noalign{} \omit \span
+\halign{#\cr a&b\cr}
+\halign{a\cr}
+\char-1 \mathchar"8000 \delcode`a=-2
+\spacefactor=0 \prevgraf=-1
+\begingroup }\endgroup
+\hbox{\endgroup}
+\unhbox0 \setbox0\vbox{}\hbox{\unvbox0}
+\discretionary{\kern1pt\hbox{}\vrule}{}{}
+\leaders\hbox{} x
+\moveleft 3pt x
+\catcode`\^^@=15 ^^@
+\if a\fi\fi
+\ifnum 1 2\fi
+\read 3 x
+\the\par
+\bye

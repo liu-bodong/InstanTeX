@@ -390,6 +390,7 @@ impl Engine {
                         }
                         INVALID_CHAR => {
                             self.print_err("Text line contains an invalid character");
+                            self.help(&[r#"A funny symbol that I can't read has just been input."#, r#"Continue, and I'll forget that it ever happened."#]);
                             self.error();
                             return false;
                         }
@@ -551,6 +552,7 @@ impl Engine {
                 self.cur_cs = 0;
                 self.print_err("Forbidden control sequence found");
             }
+            self.help(&[r#"I suspect you have forgotten a `}', causing me"#, r#"to read past where you wanted me to stop."#, r#"I'll try to recover; but if the error is serious,"#, r#"you'd better type `E' or `X' now and fix your file."#]);
             self.print(" while scanning ");
             let ins = match self.scanner_status {
                 DEFINING => {
@@ -559,6 +561,7 @@ impl Engine {
                 }
                 MATCHING => {
                     self.print("use");
+                    self.long_state = crate::cmd::OUTER_CALL;
                     Token::Cs(self.par_cs)
                 }
                 ALIGNING => {
@@ -577,6 +580,7 @@ impl Engine {
             self.error();
         } else {
             self.print_err("Incomplete ");
+            self.help(&[r#"A forbidden control sequence occurred in skipped text."#, r#"This kind of error happens when you say `\if...' and forget"#, r#"the matching `\fi'. I've inserted a `\fi'; this might work."#]);
             self.print_cmd_chr(IF_TEST, self.cur_if);
             self.print("; all text was ignored after line ");
             self.print_int(self.skip_line as i64);
@@ -603,6 +607,9 @@ impl Engine {
             self.print(s);
             self.print_char(b'?');
             self.print_ln();
+            let t = std::mem::take(&mut self.scan_buf);
+            self.show_token_list(&t, crate::engine::ERROR_LINE - 10);
+            self.scan_buf = t;
         }
     }
 

@@ -256,6 +256,152 @@ impl Engine {
                 self.print_esc("vadjust");
                 self.node_list_display(list);
             }
+            Node::Unset(u) => {
+                let b = &u.b;
+                self.print_esc("unset");
+                self.print("box(");
+                self.print_scaled(b.height);
+                self.print_char(b'+');
+                self.print_scaled(b.depth);
+                self.print(")x");
+                self.print_scaled(b.width);
+                if u.span != 0 {
+                    self.print(" (");
+                    self.print_int(u.span as i64 + 1);
+                    self.print(" columns)");
+                }
+                if u.stretch != 0 {
+                    self.print(", stretch ");
+                    self.print_glue(u.stretch, b.glue_order, "");
+                }
+                if u.shrink != 0 {
+                    self.print(", shrink ");
+                    self.print_glue(u.shrink, b.glue_sign, "");
+                }
+                self.node_list_display(&b.list);
+            }
+            Node::Style(s) => self.print_style(*s as i32),
+            Node::Choice(c) => {
+                self.print_esc("mathchoice");
+                for (i, ch) in ['D', 'T', 'S', 's'].into_iter().enumerate() {
+                    self.show_prefix.push(ch);
+                    self.show_node_list(&c[i]);
+                    self.show_prefix.pop();
+                }
+            }
+            Node::Noad(n) => {
+                match n.kind {
+                    ORD_NOAD => self.print_esc("mathord"),
+                    OP_NOAD => self.print_esc("mathop"),
+                    BIN_NOAD => self.print_esc("mathbin"),
+                    REL_NOAD => self.print_esc("mathrel"),
+                    OPEN_NOAD => self.print_esc("mathopen"),
+                    CLOSE_NOAD => self.print_esc("mathclose"),
+                    PUNCT_NOAD => self.print_esc("mathpunct"),
+                    INNER_NOAD => self.print_esc("mathinner"),
+                    OVER_NOAD => self.print_esc("overline"),
+                    UNDER_NOAD => self.print_esc("underline"),
+                    VCENTER_NOAD => self.print_esc("vcenter"),
+                    RADICAL_NOAD => {
+                        self.print_esc("radical");
+                        self.print_delimiter(&n.delim);
+                    }
+                    ACCENT_NOAD => {
+                        self.print_esc("accent");
+                        self.print_fam_and_char(n.accent.0, n.accent.1);
+                    }
+                    LEFT_NOAD => {
+                        self.print_esc("left");
+                        self.print_delimiter(&n.delim);
+                    }
+                    _ => {
+                        self.print_esc("right");
+                        self.print_delimiter(&n.delim);
+                    }
+                }
+                if n.subtype != NORMAL {
+                    if n.subtype == LIMITS {
+                        self.print_esc("limits");
+                    } else {
+                        self.print_esc("nolimits");
+                    }
+                }
+                if n.kind < LEFT_NOAD {
+                    self.print_subsidiary_data(&n.nucleus, '.');
+                }
+                self.print_subsidiary_data(&n.supscr, '^');
+                self.print_subsidiary_data(&n.subscr, '_');
+            }
+            Node::Fraction(f) => {
+                self.print_esc("fraction, thickness ");
+                if f.thickness == DEFAULT_CODE {
+                    self.print("= default");
+                } else {
+                    self.print_scaled(f.thickness);
+                }
+                if !f.left.is_null() {
+                    self.print(", left-delimiter ");
+                    self.print_delimiter(&f.left);
+                }
+                if !f.right.is_null() {
+                    self.print(", right-delimiter ");
+                    self.print_delimiter(&f.right);
+                }
+                self.print_subsidiary_data(&f.numerator, '\\');
+                self.print_subsidiary_data(&f.denominator, '/');
+            }
+        }
+    }
+
+    pub fn print_fam_and_char(&mut self, fam: u8, c: u8) {
+        self.print_esc("fam");
+        self.print_int(fam as i64);
+        self.print_char(b' ');
+        self.print_ch(c as u32);
+    }
+
+    fn print_delimiter(&mut self, d: &Delim) {
+        let a = ((d.small_fam as i64 * 256 + d.small_char as i64) * 0x1000) + d.large_fam as i64 * 256 + d.large_char as i64;
+        self.print_char(b'"');
+        self.print(&format!("{:X}", a));
+    }
+
+    fn print_subsidiary_data(&mut self, f: &Field, c: char) {
+        if self.show_prefix.len() as i32 >= self.depth_threshold {
+            if !f.is_empty() {
+                self.print(" []");
+            }
+            return;
+        }
+        self.show_prefix.push(c);
+        match f {
+            Field::MathChar { fam, ch } => {
+                self.print_ln();
+                self.print_current_string();
+                self.print_fam_and_char(*fam, *ch);
+            }
+            Field::SubBox(b) => self.show_node_list(std::slice::from_ref(b)),
+            Field::SubMlist(l) => {
+                if l.is_empty() {
+                    self.print_ln();
+                    self.print_current_string();
+                    self.print("{}");
+                } else {
+                    self.show_node_list(l);
+                }
+            }
+            _ => {}
+        }
+        self.show_prefix.pop();
+    }
+
+    pub fn print_style(&mut self, c: i32) {
+        match c / 2 {
+            0 => self.print_esc("displaystyle"),
+            1 => self.print_esc("textstyle"),
+            2 => self.print_esc("scriptstyle"),
+            3 => self.print_esc("scriptscriptstyle"),
+            _ => self.print("Unknown style!"),
         }
     }
 
@@ -286,7 +432,7 @@ impl Engine {
                     }
                     self.print_ch(*ch as u32);
                 }
-                Node::HList(_) | Node::VList(_) | Node::Ins { .. } | Node::Whatsit(_) | Node::Mark { .. } | Node::Adjust { .. } => self.print("[]"),
+                Node::HList(_) | Node::VList(_) | Node::Unset(_) | Node::Ins { .. } | Node::Whatsit(_) | Node::Mark { .. } | Node::Adjust { .. } => self.print("[]"),
                 Node::Rule { .. } => self.print_char(b'|'),
                 Node::Glue { glue: g, .. } => {
                     if !g.is_zero() {

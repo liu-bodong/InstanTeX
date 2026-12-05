@@ -43,6 +43,15 @@ impl Engine {
                         d = b.depth + s;
                     }
                 }
+                Node::Unset(u) => {
+                    x += u.b.width;
+                    if u.b.height > h {
+                        h = u.b.height;
+                    }
+                    if u.b.depth > d {
+                        d = u.b.depth;
+                    }
+                }
                 Node::Rule { width, height, depth } => {
                     x += *width;
                     if *height > h {
@@ -84,6 +93,8 @@ impl Engine {
         if collecting {
             self.adjust_tail.as_mut().unwrap().extend(adjust);
         }
+        self.total_stretch = total_stretch;
+        self.total_shrink = total_shrink;
         let mut r = BoxNode { height: h, depth: d, ..BoxNode::default() };
         let w = if m == ADDITIONAL { x + w } else { w };
         r.width = w;
@@ -196,6 +207,13 @@ impl Engine {
                         w = b.width + b.shift;
                     }
                 }
+                Node::Unset(u) => {
+                    x += d + u.b.height;
+                    d = u.b.depth;
+                    if u.b.width > w {
+                        w = u.b.width;
+                    }
+                }
                 Node::Rule { width, height, depth } => {
                     x += d + *height;
                     d = *depth;
@@ -225,6 +243,8 @@ impl Engine {
                 _ => {}
             }
         }
+        self.total_stretch = total_stretch;
+        self.total_shrink = total_shrink;
         let mut r = BoxNode { width: w, ..BoxNode::default() };
         if d > l {
             x += d - l;
@@ -314,11 +334,13 @@ impl Engine {
     pub fn append_to_vlist(&mut self, b: Node) {
         let bh = match &b {
             Node::HList(x) | Node::VList(x) => x.height,
+            Node::Unset(u) => u.b.height,
             Node::Rule { height, .. } => *height,
             _ => 0,
         };
         let bd = match &b {
             Node::HList(x) | Node::VList(x) => x.depth,
+            Node::Unset(u) => u.b.depth,
             Node::Rule { depth, .. } => *depth,
             _ => 0,
         };

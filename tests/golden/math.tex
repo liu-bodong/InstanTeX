@@ -1,0 +1,30 @@
+% Math: noads, scripts, fractions, radicals, delimiters, displays.
+\showboxdepth=10000 \showboxbreadth=10000 \tracingonline=1
+\output={\showbox255 \plainoutput}
+\setbox0=\hbox{$x$}\showbox0
+\setbox0=\hbox{$a+b=c$}\showbox0
+\setbox0=\hbox{$x^2+y_1^{n+1}$}\showbox0
+\setbox0=\hbox{$\alpha\beta\Gamma$}\showbox0
+\setbox0=\hbox{${a\over b}+{1\atop 2}+{x\above 1pt y}$}\showbox0
+\setbox0=\hbox{$\sqrt{x+1}$}\showbox0
+\setbox0=\hbox{$\left(x\over y\right)$}\showbox0
+\setbox0=\hbox{$\sum_{i=1}^n i\int_0^1 f$}\showbox0
+\setbox0=\hbox{$\displaystyle\sum_{i=1}^n i$}\showbox0
+\setbox0=\hbox{$\hat x\bar y\vec z$}\showbox0
+\setbox0=\hbox{$\overline{ab}\underline{cd}$}\showbox0
+\setbox0=\hbox{$f(x)=\sin x+\log y$}\showbox0
+\setbox0=\hbox{$a\mathbin{*}b\mathrel{:}c, d; e$}\showbox0
+\setbox0=\hbox{$\mathchoice{D}{T}{S}{s}^{\mathchoice{D}{T}{S}{s}}$}\showbox0
+\setbox0=\hbox{$\vcenter{\hbox{v}}\mkern3mu\mskip 3mu plus 1mu\nonscript\;x$}\showbox0
+\setbox0=\hbox{$\bigl( x \bigr)\Bigg\{ y$}\showbox0
+\setbox0=\hbox{$x\buildrel \rm def\over = y$}\showbox0
+\hsize=200pt \parindent=10pt
+Text with math $a^2+b^2=c^2$ inline and more text to fill the line so
+that a display follows:
+$$\int_0^\infty e^{-x^2}\,dx={\sqrt\pi\over2}\eqno(1)$$
+and a display with a left number
+$$x+y\leqno(2)$$
+and some more text. \showlists
+$$\matrix{a&b\cr c&d\cr}\qquad \pmatrix{1&0\cr 0&1\cr}$$
+\showlists
+\bye

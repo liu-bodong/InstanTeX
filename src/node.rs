@@ -84,6 +84,114 @@ pub enum Node {
     Glue { glue: Glue, subtype: u8, leader: Option<Box<Node>> },
     Kern { width: Scaled, subtype: u8 },
     Penalty(i32),
+    /// An unset box from an alignment (§159). `b.glue_order` is the stretch
+    /// order and `b.glue_sign` the shrink order, as in TeX.
+    Unset(Box<Unset>),
+    // --- items that appear only in math lists (§680–§698)
+    Style(u8),
+    Choice(Box<[Vec<Node>; 4]>),
+    Noad(Box<Noad>),
+    Fraction(Box<Fraction>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Unset {
+    pub b: BoxNode,
+    pub span: u8,
+    pub stretch: Scaled,
+    pub shrink: Scaled,
+}
+
+// noad types (§682–§687), numbered as in TeX so arithmetic on them works
+pub const ORD_NOAD: u8 = 16;
+pub const OP_NOAD: u8 = 17;
+pub const BIN_NOAD: u8 = 18;
+pub const REL_NOAD: u8 = 19;
+pub const OPEN_NOAD: u8 = 20;
+pub const CLOSE_NOAD: u8 = 21;
+pub const PUNCT_NOAD: u8 = 22;
+pub const INNER_NOAD: u8 = 23;
+pub const RADICAL_NOAD: u8 = 24;
+pub const FRACTION_NOAD: u8 = 25;
+pub const UNDER_NOAD: u8 = 26;
+pub const OVER_NOAD: u8 = 27;
+pub const ACCENT_NOAD: u8 = 28;
+pub const VCENTER_NOAD: u8 = 29;
+pub const LEFT_NOAD: u8 = 30;
+pub const RIGHT_NOAD: u8 = 31;
+pub const LIMITS: u8 = 1;
+pub const NO_LIMITS: u8 = 2;
+pub const DEFAULT_CODE: Scaled = 0o10000000000;
+
+pub const DISPLAY_STYLE: u8 = 0;
+pub const TEXT_STYLE: u8 = 2;
+pub const SCRIPT_STYLE: u8 = 4;
+pub const SCRIPT_SCRIPT_STYLE: u8 = 6;
+pub const CRAMPED: u8 = 1;
+
+/// A noad field (§681).
+#[derive(Clone, Debug, Default)]
+pub enum Field {
+    #[default]
+    Empty,
+    MathChar { fam: u8, ch: u8 },
+    MathTextChar { fam: u8, ch: u8 },
+    SubBox(Box<Node>),
+    SubMlist(Vec<Node>),
+}
+
+impl Field {
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Field::Empty)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delim {
+    pub small_fam: u8,
+    pub small_char: u8,
+    pub large_fam: u8,
+    pub large_char: u8,
+}
+
+impl Delim {
+    pub fn is_null(&self) -> bool {
+        *self == Delim::default()
+    }
+}
+
+/// Every noad except fractions. `delim` is the left delimiter of a radical
+/// or the delimiter of a \left/\right; `accent` is the accent character.
+#[derive(Clone, Debug, Default)]
+pub struct Noad {
+    pub kind: u8,
+    pub subtype: u8,
+    pub nucleus: Field,
+    pub supscr: Field,
+    pub subscr: Field,
+    pub delim: Delim,
+    pub accent: (u8, u8),
+    /// The translation, filled in by the first pass of mlist_to_hlist.
+    pub new_hlist: Vec<Node>,
+}
+
+impl Noad {
+    pub fn new(kind: u8) -> Noad {
+        Noad { kind, ..Noad::default() }
+    }
+    pub fn scripts_allowed(&self) -> bool {
+        self.kind >= ORD_NOAD && self.kind < LEFT_NOAD
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Fraction {
+    pub thickness: Scaled,
+    pub numerator: Field,
+    pub denominator: Field,
+    pub left: Delim,
+    pub right: Delim,
+    pub new_hlist: Vec<Node>,
 }
 
 impl Node {

@@ -102,6 +102,7 @@ impl Engine {
                     Token::Char(OTHER_CHAR, c) if (b'<' as u32..=b'>' as u32).contains(&c) => c as u8,
                     _ => {
                         self.print_err("Missing = inserted for ");
+                        self.help(&[r#"I was expecting to see `<', `=', or `>'. Didn't."#]);
                         self.print_cmd_chr(IF_TEST, this_if);
                         self.back_input();
                         self.error();
@@ -212,6 +213,7 @@ impl Engine {
                     break;
                 }
                 self.print_err("Extra ");
+                self.help(&[r#"I'm ignoring this; it doesn't match any \if."#]);
                 self.print_esc("or");
                 self.error();
             } else if self.cur_chr == FI_CODE {

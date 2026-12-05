@@ -17,11 +17,18 @@ impl Engine {
                     break;
                 }
             }
-            let bad = self.cur_cs == 0 || (self.cur_cs >= FROZEN_PROTECTION && self.cur_cs < HASH_BASE) || self.font_id_cs.contains(&self.cur_cs);
+            let bad = self.cur_cs == 0 || (self.cur_cs > FROZEN_PROTECTION && self.cur_cs < HASH_BASE) || self.font_id_cs.contains(&self.cur_cs);
             if !bad {
                 return;
             }
             self.print_err("Missing control sequence inserted");
+            self.help(&[
+                "Please don't say `\\def cs{...}', say `\\def\\cs{...}'.",
+                "I've inserted an inaccessible control sequence so that your",
+                "definition will be completed without mixing me up too badly.",
+                "You can recover graciously from this error, if you're",
+                "careful; see exercise 27.2 in The TeXbook.",
+            ]);
             if self.cur_cs == 0 {
                 self.back_input();
             }
@@ -57,6 +64,7 @@ impl Engine {
             }
             if self.cur_cmd <= MAX_NON_PREFIXED_COMMAND {
                 self.print_err("You can't use a prefix with `");
+                self.help(&[r#"I'll pretend you didn't say \long or \outer or \global."#]);
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.print_char(b'\'');
                 self.back_error();
@@ -65,6 +73,7 @@ impl Engine {
         }
         if self.cur_cmd != DEF && a % 4 != 0 && (a & 8) == 0 {
             self.print_err("You can't use `");
+            self.help(&[r#"I'll pretend you didn't say \long or \outer here."#]);
             self.print_esc("long");
             self.print("' or `");
             self.print_esc("outer");
@@ -164,6 +173,7 @@ impl Engine {
                 let n = self.cur_val;
                 if !self.scan_keyword("to") {
                     self.print_err("Missing `to' inserted");
+                    self.help(&[r#"You should have said `\read<number> to \cs'."#, r#"I'm going to look for the \cs now."#]);
                     self.error();
                 }
                 self.get_r_token();
@@ -249,6 +259,7 @@ impl Engine {
                 self.scan_int();
                 if (self.cur_val < 0 && t != DEL_CODE_BASE) || self.cur_val > n {
                     self.print_err("Invalid code (");
+                    self.help(&[r#"I'm going to use 0 instead of that illegal code value."#]);
                     self.print_int(self.cur_val as i64);
                     if t != DEL_CODE_BASE {
                         self.print("), should be in the range 0..");
@@ -278,6 +289,7 @@ impl Engine {
                     self.scan_box(BOX_FLAG + n);
                 } else {
                     self.print_err("Improper ");
+                    self.help(&[r#"Sorry, \setbox is not allowed after \halign in a display,"#, r#"or between \accent and an accented character."#]);
                     self.print_esc("setbox");
                     self.error();
                 }
@@ -295,6 +307,7 @@ impl Engine {
                         self.scan_int();
                         if self.cur_val <= 0 || self.cur_val > 32767 {
                             self.print_err("Bad space factor");
+                            self.help(&[r#"I allow only values in the range 1..32767 here."#]);
                             self.int_error(self.cur_val);
                         } else {
                             self.cur_list.space_factor = self.cur_val;
@@ -307,6 +320,7 @@ impl Engine {
                 self.scan_int();
                 if self.cur_val < 0 {
                     self.print_err("Bad ");
+                    self.help(&[r#"I allow only nonnegative values here."#]);
                     self.print_esc("prevgraf");
                     self.int_error(self.cur_val);
                 } else if self.cur_list.mode.abs() == VMODE {
@@ -444,6 +458,7 @@ impl Engine {
                 }
                 if self.cur_cmd != REGISTER {
                     self.print_err("You can't use `");
+                    self.help(&[r#"I'm forgetting what you said and not changing anything."#]);
                     self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                     self.print("' after ");
                     self.print_cmd_chr(q, 0);
@@ -538,6 +553,7 @@ impl Engine {
         }
         if self.arith_error {
             self.print_err("Arithmetic overflow");
+            self.help(&[r#"I can't carry out that multiplication or division,"#, r#"since the result is out of range."#]);
             self.error();
             return;
         }
@@ -574,6 +590,7 @@ impl Engine {
             let mut s = self.cur_val;
             if s <= 0 || s >= 0o1000000000 {
                 self.print_err("Improper `at' size (");
+                self.help(&[r#"I can only handle fonts at positive sizes that are"#, r#"less than 2048pt, so I've changed what you said to 10pt."#]);
                 self.print_scaled(s);
                 self.print("pt), replaced by 10pt");
                 self.error();
@@ -585,6 +602,7 @@ impl Engine {
             let mut s = -self.cur_val;
             if self.cur_val <= 0 || self.cur_val > 32768 {
                 self.print_err("Illegal magnification has been changed to 1000");
+                self.help(&[r#"The magnification ratio must be between 1 and 32768."#]);
                 self.int_error(self.cur_val);
                 s = -1000;
             }
@@ -627,6 +645,7 @@ impl Engine {
         let font = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| crate::tfm::read_tfm(&d, s).ok());
         let Some(mut font) = font else {
             self.print_err("Font ");
+            self.help(&[r#"I wasn't able to read the size data for this font,"#, r#"so I will ignore the font specification."#, r#"[Wizards can fix TFM files using TFtoPL/PLtoTF.]"#, r#"You might try inserting a different font spec;"#, r#"e.g., type `I\font<same font id>=<substitute font name>'."#]);
             self.sprint_cs(u);
             self.print_char(b'=');
             self.print_bytes(name);
@@ -676,6 +695,7 @@ impl Engine {
 
     pub fn report_illegal_case(&mut self) {
         self.print_err("You can't use `");
+        self.help(&[r#"Sorry, but I'm not programmed to handle this case;"#, r#"I'll just pretend that you didn't ask for it."#, r#"If you're in the wrong mode, you might be able to"#, r#"return to the right one by typing `I}' or `I$' or `I\par'."#]);
         self.print_cmd_chr(self.cur_cmd, self.cur_chr);
         self.print("' in ");
         self.print_mode(self.mode());

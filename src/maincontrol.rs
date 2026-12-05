@@ -134,7 +134,6 @@ impl Engine {
             {
                 self.insert_dollar_sign()
             }
-            ENDV if m => self.insert_dollar_sign(),
             HRULE if v => self.append_rule(),
             VRULE if h || m => self.append_rule(),
             VSKIP if v => self.append_glue(),
@@ -193,25 +192,41 @@ impl Engine {
             CAR_RET | TAB_MARK => self.align_error(),
             NO_ALIGN => {
                 self.print_err("Misplaced ");
+                self.help(&[r#"I expect to see \noalign only after the \cr of"#, r#"an alignment. Proceed, and I'll ignore this case."#]);
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.error();
             }
             OMIT => {
                 self.print_err("Misplaced ");
+                self.help(&[r#"I expect to see \omit only after tab marks or the \cr of"#, r#"an alignment. Proceed, and I'll ignore this case."#]);
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.error();
             }
             HALIGN if v => crate::align::init_align(self),
             VALIGN if h => crate::align::init_align(self),
-            HALIGN if m => crate::align::init_align(self),
+            HALIGN if m => {
+                if self.privileged() {
+                    if self.cur_group == MATH_SHIFT_GROUP {
+                        crate::align::init_align(self);
+                    } else {
+                        self.off_save();
+                    }
+                }
+            }
             ENDV if v || h => crate::align::do_endv(self),
             END_CS_NAME => {
                 self.print_err("Extra ");
+                self.help(&[r#"I'm ignoring this, since I wasn't doing a \csname."#]);
                 self.print_esc("endcsname");
                 self.error();
             }
-            MATH_SHIFT if h => crate::math::init_math(self),
-            _ if m => crate::math::math_command(self),
+            MATH_SHIFT if h => self.init_math(),
+            ENDV | PAR_END | STOP | VSKIP | UN_VBOX | VALIGN | HRULE if m => self.insert_dollar_sign(),
+            LEFT_BRACE | LETTER | OTHER_CHAR | CHAR_GIVEN | CHAR_NUM | MATH_CHAR_NUM | MATH_GIVEN | DELIM_NUM | MATH_COMP | LIMIT_SWITCH | RADICAL | ACCENT | MATH_ACCENT | VCENTER | MATH_STYLE | NON_SCRIPT | MATH_CHOICE | SUB_MARK | SUP_MARK | ABOVE | LEFT_RIGHT | MATH_SHIFT | EQ_NO
+                if m =>
+            {
+                crate::math::math_command(self);
+            }
             TOKS_REGISTER | ASSIGN_TOKS | ASSIGN_INT | ASSIGN_DIMEN | ASSIGN_GLUE | ASSIGN_MU_GLUE | ASSIGN_FONT_DIMEN | ASSIGN_FONT_INT | SET_AUX | SET_PREV_GRAF | SET_PAGE_DIMEN | SET_PAGE_INT | SET_BOX_DIMEN | SET_SHAPE | DEF_CODE | DEF_FAMILY | SET_FONT | DEF_FONT | REGISTER | ADVANCE | MULTIPLY | DIVIDE | PREFIX | LET | SHORTHAND_DEF | READ_TO_CS | DEF | SET_BOX | HYPH_DATA | SET_INTERACTION => self.prefixed_command(),
             AFTER_ASSIGNMENT => {
                 self.get_token();
@@ -568,6 +583,7 @@ impl Engine {
         self.back_input();
         self.cur_tok = Token::Char(MATH_SHIFT, b'$' as u32);
         self.print_err("Missing $ inserted");
+        self.help(&[r#"I've inserted a begin-math/end-math symbol since I think"#, r#"you left one out. Proceed, with fingers crossed."#]);
         self.ins_token(self.cur_tok);
         self.error();
     }
@@ -632,11 +648,13 @@ impl Engine {
     pub fn off_save(&mut self) {
         if self.cur_group == BOTTOM_LEVEL {
             self.print_err("Extra ");
+            self.help(&[r#"Things are pretty mixed up, but I think the worst is over."#]);
             self.print_cmd_chr(self.cur_cmd, self.cur_chr);
             self.error();
         } else {
             self.back_input();
             self.print_err("Missing ");
+            self.help(&[r#"I've inserted something that you may have forgotten."#, r#"(See the <inserted text> above.)"#, r#"With luck, this will get me unwedged. But if you"#, r#"really didn't forget anything, try typing `2' now; then"#, r#"my insertion and my current dilemma will both disappear."#]);
             let toks: Vec<Token> = match self.cur_group {
                 SEMI_SIMPLE_GROUP => {
                     self.print_esc("endgroup");
@@ -663,6 +681,7 @@ impl Engine {
 
     fn extra_right_brace(&mut self) {
         self.print_err("Extra }, or forgotten ");
+        self.help(&[r#"I've deleted a group-closing symbol because it seems to be"#, r#"spurious, as in `$x}$'. But perhaps the } is legitimate and"#, r#"you forgot something else, as in `\hbox{$x}'. In such cases"#, r#"the way to recover is to insert both the forgotten and the"#, r#"deleted material, e.g., by typing `I$}'."#]);
         match self.cur_group {
             SEMI_SIMPLE_GROUP => self.print_esc("endgroup"),
             MATH_SHIFT_GROUP => self.print_char(b'$'),
@@ -679,6 +698,7 @@ impl Engine {
             }
             BOTTOM_LEVEL => {
                 self.print_err("Too many }'s");
+                self.help(&[r#"You've closed more groups than you opened."#, r#"Such booboos are generally harmless, so keep going."#]);
                 self.error();
             }
             SEMI_SIMPLE_GROUP | MATH_SHIFT_GROUP | MATH_LEFT_GROUP => self.extra_right_brace(),
@@ -721,6 +741,7 @@ impl Engine {
                 self.print_err("Missing ");
                 self.print_esc("cr");
                 self.print(" inserted");
+                self.help(&["I'm guessing that you meant to end an alignment here."]);
                 self.ins_token(self.cur_tok);
                 self.error();
             }
@@ -804,6 +825,7 @@ impl Engine {
                     }
                 } else {
                     self.print_err("Leaders not followed by proper glue");
+                    self.help(&[r#"You should say `\leaders <box or rule><hskip or vskip>'."#, r#"I found the <box or rule>, but there's no suitable"#, r#"<hskip or vskip>, so I'm ignoring these leaders."#]);
                     self.back_error();
                 }
             } else {
@@ -846,6 +868,7 @@ impl Engine {
                 let n = self.cur_val as usize;
                 if !self.scan_keyword("to") {
                     self.print_err("Missing `to' inserted");
+                    self.help(&[r#"I'm working on `\vsplit<box number> to <dimen>';"#, r#"will look for the <dimen> next."#]);
                     self.error();
                 }
                 self.scan_normal_dimen();
@@ -943,6 +966,7 @@ impl Engine {
             self.box_end(box_context, Some(r));
         } else {
             self.print_err("A <box> was supposed to be here");
+            self.help(&[r#"I was expecting to see \hbox or \vbox or \copy or \box or"#, r#"something like that. So you might find something missing in"#, r#"your output. But keep trying; you can fix this later."#]);
             self.back_error();
         }
     }
@@ -1006,6 +1030,7 @@ impl Engine {
                 self.off_save();
             } else {
                 self.print_err("You can't use `");
+                self.help(&[r#"To put a horizontal rule in an hbox or an alignment,"#, r#"you should use \leaders or \hrulefill (see The TeXbook)."#]);
                 self.print_esc("hrule");
                 self.print("' here except with leaders");
                 self.error();
@@ -1036,6 +1061,7 @@ impl Engine {
             self.scan_eight_bit_int();
             if self.cur_val == 255 {
                 self.print_err("You can't ");
+                self.help(&[r#"I'm changing to \insert0; box 255 is special."#]);
                 self.print_esc("insert");
                 self.print_int(255);
                 self.error();
@@ -1098,6 +1124,7 @@ impl Engine {
         };
         if !ok {
             self.print_err("Incompatible list can't be unboxed");
+            self.help(&[r#"Sorry, Pandora. (You sneaky devil.)"#, r#"I refuse to unbox an \hbox in vertical mode or vice versa."#, r#"And I can't open any boxes in math mode."#]);
             self.error();
             return;
         }
@@ -1159,6 +1186,7 @@ impl Engine {
         }
         if let Some(i) = cut {
             self.print_err("Improper discretionary list");
+            self.help(&[r#"Discretionary lists must contain only boxes and kerns."#]);
             self.error();
             let rest: Vec<Node> = list.drain(i..).collect();
             let old = self.begin_diagnostic();
@@ -1182,12 +1210,14 @@ impl Engine {
                 let mut n = n;
                 if n > 0 && self.mode().abs() == MMODE {
                     self.print_err("Illegal math ");
+                    self.help(&[r#"Sorry: The third part of a discretionary break must be"#, r#"empty, in math formulas. I had to delete your third part."#]);
                     self.print_esc("discretionary");
                     self.error();
                     n = 0;
                 } else {
                     if n > 255 {
                         self.print_err("Discretionary list is too long");
+                        self.help(&[r#"Wow---I never thought anybody would tweak me here."#, r#"You can't seriously need such a huge discretionary list?"#]);
                         self.error();
                     }
                     if let Some(Node::Disc { replace, .. }) = self.cur_list.list.last_mut() {
@@ -1271,15 +1301,22 @@ impl Engine {
         if self.align_state.abs() > 2 {
             self.print_err("Misplaced ");
             self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+            if self.cur_tok == Token::Char(TAB_MARK, b'&' as u32) {
+                self.help(&[r#"I can't figure out why you would want to use a tab mark"#, r#"here. If you just want an ampersand, the remedy is"#, r#"simple: Just type `I\&' now. But if some right brace"#, r#"up above has ended a previous alignment prematurely,"#, r#"you're probably due for more error messages, and you"#, r#"might try typing `S' now just to see what is salvageable."#]);
+            } else {
+                self.help(&[r#"I can't figure out why you would want to use a tab mark"#, r#"or \cr or \span just now. If something like a right brace"#, r#"up above has ended a previous alignment prematurely,"#, r#"you're probably due for more error messages, and you"#, r#"might try typing `S' now just to see what is salvageable."#]);
+            }
             self.error();
         } else {
             self.back_input();
             if self.align_state < 0 {
                 self.print_err("Missing { inserted");
+                self.help(&[r#"I've put in what seems to be necessary to fix"#, r#"the current column of the current alignment."#, r#"Try to go on, since this might almost work."#]);
                 self.align_state += 1;
                 self.cur_tok = Token::Char(LEFT_BRACE, b'{' as u32);
             } else {
                 self.print_err("Missing } inserted");
+                self.help(&[r#"I've put in what seems to be necessary to fix"#, r#"the current column of the current alignment."#, r#"Try to go on, since this might almost work."#]);
                 self.align_state -= 1;
                 self.cur_tok = Token::Char(RIGHT_BRACE, b'}' as u32);
             }
@@ -1325,7 +1362,21 @@ impl Engine {
         } else {
             self.print_err("");
             self.slow_print(&s);
+            if self.eq.toks[toks::ERR_HELP].as_ref().is_some_and(|t| !t.is_empty()) {
+                self.use_err_help = true;
+            } else if self.long_help_seen {
+                self.help(&["(That was another \\errmessage.)"]);
+            } else {
+                self.long_help_seen = true;
+                self.help(&[
+                    "This error message was generated by an \\errmessage",
+                    "command, so I can't give any explicit help.",
+                    "Pretend that you're Hercule Poirot: Examine all clues,",
+                    "and deduce the truth by order and method.",
+                ]);
+            }
             self.error();
+            self.use_err_help = false;
         }
     }
 
@@ -1460,6 +1511,13 @@ impl Engine {
                         self.print_int(st.clang as i64);
                     }
                 }
+                2 => {
+                    if let Some(f) = &st.incompleat {
+                        let f = Node::Fraction(f.clone());
+                        self.print_nl("this will begin denominator of:");
+                        self.show_box_list(&[f]);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1580,6 +1638,7 @@ impl Engine {
         self.get_token();
         if self.cur_tok != Token::Cs(END_WRITE) {
             self.print_err("Unbalanced write command");
+            self.help(&[r#"On this page there's a \write with fewer real {'s than }'s."#, r#"I can't handle that very well; good luck."#]);
             self.error();
             loop {
                 self.get_token();

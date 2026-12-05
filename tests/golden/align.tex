@@ -1,0 +1,26 @@
+% Alignments: \halign, \valign, spans, \omit, \noalign, tabskip, periodic preambles.
+\showboxdepth=10000 \showboxbreadth=10000 \tracingonline=1
+\output={\showbox255 \plainoutput}
+\setbox0=\vbox{\halign{#\hfil&\hfil#\cr a&b\cr longer&x\cr}}\showbox0
+\setbox0=\vbox{\tabskip=2pt plus 3pt\halign to 200pt{\hfil#\tabskip=1pt plus 1fil&#\hfil&(#)\cr
+1&2&3\cr \noalign{\kern3pt}
+one\span two&3\cr
+\omit omitted&\multispan2\hfil both\hfil\cr
+x\cr}}\showbox0
+\setbox0=\vbox{\halign{&\hfil#\hfil&[#]\cr a&b&c&d&e\cr 1\cr}}\showbox0
+\setbox0=\vbox{\halign spread 10pt{#\vrule&\vrule#\cr a&b\cr\noalign{\hrule}c&d\crcr}}\showbox0
+\setbox0=\hbox{\valign{#\vfil&\hbox{#}\cr \hbox{A}&B\cr \noalign{\kern2pt}\hbox{C}&D\cr}}\showbox0
+\setbox0=\vbox{\offinterlineskip\halign{\strut#\cr x\cr\noalign{\vskip2pt}\cr}}\showbox0
+\setbox0=\vbox{\halign{#&#\cr a&b&c\cr}}\showbox0
+\setbox0=\vbox{\halign{#\cr\span\omit a\cr}}\showbox0
+\setbox0=\vbox{\everycr{\noalign{\kern1pt}}\halign{#\cr a\cr b\cr}}\showbox0
+\setbox0=\vbox{\hsize=100pt \halign to\hsize{#\tabskip=0pt plus 10pt&#\cr a&b\cr}}\showbox0
+\setbox0=\vbox{\halign{#\cr \vadjust{\kern7pt}a\cr b\cr}}\showbox0
+\setbox0=\vbox{\halign to 10pt{#\cr wide entry here\cr}}\showbox0
+\hsize=300pt
+$$\eqalign{a&=b+c\cr d&=e}$$
+$$\eqalignno{x&=y&(1)\cr z&=w&(2)\cr}$$
+$$|x|=\cases{x&if $x\ge0$\cr -x&otherwise\cr}$$
+\settabs 3\columns \+one&two&three\cr
+\showlists
+\bye
