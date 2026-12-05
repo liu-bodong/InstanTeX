@@ -59,10 +59,28 @@ impl PageState {
 #[derive(Clone, Debug)]
 pub struct ShippedPage {
     pub b: Box<Node>,
+    /// Page size in sp (0 for pdfTeX-less defaults: A4).
     pub page_width: Scaled,
     pub page_height: Scaled,
+    /// Position of TeX's reference point: \hoffset (+\pdfhorigin) from the left,
+    /// \voffset (+\pdfvorigin) from the top.
     pub h_offset: Scaled,
     pub v_offset: Scaled,
+    /// pdfTeX page data, resolved at shipping time.
+    pub pdf: Option<Box<PdfPage>>,
+}
+
+/// What pdfTeX adds to a page: colour stack literals at its start, and the
+/// values of \pdfpageattr and \pdfpageresources when it was shipped.
+#[derive(Clone, Debug, Default)]
+pub struct PdfPage {
+    pub start_literals: Vec<(u8, Vec<u8>)>,
+    pub page_attr: Vec<u8>,
+    pub page_resources: Vec<u8>,
+    pub number: i32,
+    /// Object number reserved for this page by \pdfpageref or a `goto page` action.
+    pub obj: i32,
+    pub mag: i32,
 }
 
 fn x_over_n(x: Scaled, n: i32) -> Scaled {
@@ -79,7 +97,7 @@ impl Engine {
         }
     }
 
-    pub fn prune_page_top(&mut self, list: Vec<Node>, split_top_skip: Glue) -> Vec<Node> {
+    pub fn prune_page_top(&mut self, list: Vec<Node>, split_top_skip: Glue, save: bool) -> Vec<Node> {
         let mut out = Vec::with_capacity(list.len() + 1);
         let mut it = list.into_iter();
         while let Some(p) = it.next() {
@@ -98,7 +116,11 @@ impl Engine {
                     return out;
                 }
                 Node::Whatsit(_) | Node::Mark { .. } | Node::Ins { .. } => out.push(p),
-                Node::Glue { .. } | Node::Kern { .. } | Node::Penalty(_) => {}
+                Node::Glue { .. } | Node::Kern { .. } | Node::Penalty(_) => {
+                    if save {
+                        self.split_disc.push(p);
+                    }
+                }
                 _ => panic!("This can't happen (pruning)"),
             }
         }
@@ -133,7 +155,15 @@ impl Engine {
                         pi = 0;
                         legal = false;
                     }
-                    Node::Whatsit(_) | Node::Mark { .. } | Node::Ins { .. } => {
+                    Node::Whatsit(w) => {
+                        if let Some((_, h, d)) = w.ref_dims() {
+                            ah[1] += prev_dp + h;
+                            prev_dp = d;
+                        }
+                        pi = 0;
+                        legal = false;
+                    }
+                    Node::Mark { .. } | Node::Ins { .. } => {
                         pi = 0;
                         legal = false;
                     }
@@ -233,6 +263,11 @@ impl Engine {
     pub fn vsplit(&mut self, n: usize, h: Scaled) -> Option<Node> {
         self.cur_mark[3] = None;
         self.cur_mark[4] = None;
+        for c in self.marks.values_mut() {
+            c[3] = None;
+            c[4] = None;
+        }
+        self.split_disc.clear();
         let v = self.eq.boxes[n].take()?;
         let mut v = match *v {
             Node::VList(b) => b,
@@ -253,15 +288,17 @@ impl Engine {
         let k = q.unwrap_or(list.len());
         let rest = list.split_off(k);
         for p in &list {
-            if let Node::Mark { toks } = p {
-                if self.cur_mark[3].is_none() {
-                    self.cur_mark[3] = Some(toks.clone());
+            if let Node::Mark { class, toks } = p {
+                let m = if *class == 0 { &mut self.cur_mark } else { self.marks.entry(*class).or_default() };
+                if m[3].is_none() {
+                    m[3] = Some(toks.clone());
                 }
-                self.cur_mark[4] = Some(toks.clone());
+                m[4] = Some(toks.clone());
             }
         }
         let sts = self.eq.glue[glue::SPLIT_TOP_SKIP];
-        let rest = self.prune_page_top(rest, sts);
+        let save = self.eq.int[int::SAVING_VDISCARDS] > 0;
+        let rest = self.prune_page_top(rest, sts, save);
         if rest.is_empty() {
             self.eq.boxes[n] = None;
         } else {
@@ -410,7 +447,13 @@ impl Engine {
                     self.page.so_far[7] = d;
                     Act::Contribute
                 }
-                Node::Whatsit(_) => Act::Contribute,
+                Node::Whatsit(w) => {
+                    if let Some((_, h, d)) = w.ref_dims() {
+                        self.page.so_far[1] += self.page.so_far[7] + h;
+                        self.page.so_far[7] = d;
+                    }
+                    Act::Contribute
+                }
                 Node::Glue { .. } => {
                     if contents < BOX_THERE {
                         Act::Done1
@@ -524,7 +567,10 @@ impl Engine {
             }
             match act {
                 Act::Done1 => {
-                    contrib.pop_front();
+                    let p = contrib.pop_front();
+                    if self.eq.int[int::SAVING_VDISCARDS] > 0 {
+                        self.page_disc.extend(p);
+                    }
                     continue 'outer;
                 }
                 Act::UpdateHeights => {
@@ -692,6 +738,16 @@ impl Engine {
             self.cur_mark[0] = self.cur_mark[2].clone();
             self.cur_mark[1] = None;
         }
+        // e-TeX's fire_up_init for the other mark classes
+        for c in self.marks.values_mut() {
+            if c[2].is_some() {
+                c[1] = None;
+                if c[2].as_ref().is_some_and(|t| t.is_empty()) {
+                    c[2] = None;
+                }
+                c[0] = c[2].clone();
+            }
+        }
         // §1014
         if self.eq.boxes[255].is_some() {
             self.print_err("");
@@ -737,7 +793,7 @@ impl Engine {
                             if ins[k].split_up && ins[k].broken_ins == i {
                                 if let Some(bp) = ins[k].broken_ptr {
                                     let rest = l.split_off(bp.min(l.len()));
-                                    let rem = self.prune_page_top(rest, *split_top);
+                                    let rem = self.prune_page_top(rest, *split_top, false);
                                     if !rem.is_empty() {
                                         let b = self.vpack(rem, 0, ADDITIONAL);
                                         *height = b.height + b.depth;
@@ -761,11 +817,12 @@ impl Engine {
                         self.insert_penalties += 1;
                     }
                 }
-                Node::Mark { toks } => {
-                    if self.cur_mark[1].is_none() {
-                        self.cur_mark[1] = Some(toks.clone());
+                Node::Mark { class, toks } => {
+                    let m = if *class == 0 { &mut self.cur_mark } else { self.marks.entry(*class).or_default() };
+                    if m[1].is_none() {
+                        m[1] = Some(toks.clone());
                     }
-                    self.cur_mark[2] = Some(toks.clone());
+                    m[2] = Some(toks.clone());
                     new_page.push(p);
                 }
                 _ => new_page.push(p),
@@ -802,6 +859,11 @@ impl Engine {
         if self.cur_mark[0].is_some() && self.cur_mark[1].is_none() {
             self.cur_mark[1] = self.cur_mark[0].clone();
         }
+        for c in self.marks.values_mut() {
+            if c[0].is_some() && c[1].is_none() {
+                c[1] = c[0].clone();
+            }
+        }
         if let Some(out) = self.eq.toks[toks::OUTPUT_ROUTINE].clone() {
             if self.dead_cycles >= self.eq.int[int::MAX_DEAD_CYCLES] {
                 self.print_err("Output loop---");
@@ -832,6 +894,7 @@ impl Engine {
             v.append(c);
             *c = v;
         }
+        self.page_disc.clear();
         if let Some(b) = self.eq.boxes[255].take() {
             self.ship_out(*b);
         }
@@ -878,6 +941,7 @@ impl Engine {
             v.append(c);
             *c = v;
         }
+        self.page_disc.clear();
         self.pop_nest();
         self.build_page();
     }
@@ -930,10 +994,37 @@ impl Engine {
                 self.end_diagnostic(true, old);
             }
         } else {
-            self.run_whatsits(&p);
-            let pw = self.eq.dimen[dimen::PDF_PAGE_WIDTH];
-            let ph = self.eq.dimen[dimen::PDF_PAGE_HEIGHT];
-            self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: ho, v_offset: vo });
+            let mut p = p;
+            let mut pw = self.eq.dimen[dimen::PDF_PAGE_WIDTH];
+            let mut ph = self.eq.dimen[dimen::PDF_PAGE_HEIGHT];
+            let (mut hoff, mut voff) = (ho + crate::pdf::ONE_INCH, vo + crate::pdf::ONE_INCH);
+            let pdf_page = if self.etex {
+                // pdfTeX's page geometry (§"Calculate page dimensions and margins")
+                hoff = self.eq.dimen[dimen::PDF_H_ORIGIN] + ho;
+                voff = self.eq.dimen[dimen::PDF_V_ORIGIN] + vo;
+                if pw == 0 {
+                    pw = w + 2 * hoff;
+                }
+                if ph == 0 {
+                    ph = h + d + 2 * voff;
+                }
+                let start_literals = self.pdf_ship_prepare();
+                let number = self.total_pages + 1;
+                let obj = self.pdf.page_obj(number);
+                let page_attr = match self.eq.toks[crate::eqtb::toks::PDF_PAGE_ATTR].clone() {
+                    Some(t) => self.tokens_to_string(&t),
+                    None => Vec::new(),
+                };
+                let page_resources = match self.eq.toks[crate::eqtb::toks::PDF_PAGE_RESOURCES].clone() {
+                    Some(t) => self.tokens_to_string(&t),
+                    None => Vec::new(),
+                };
+                Some(Box::new(PdfPage { start_literals, page_attr, page_resources, number, obj, mag: self.eq.int[int::MAG] }))
+            } else {
+                None
+            };
+            self.run_whatsits(&mut p, hoff, voff, ph);
+            self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
             self.total_pages += 1;
         }
         if self.eq.int[int::TRACING_OUTPUT] <= 0 {
@@ -942,24 +1033,27 @@ impl Engine {
         self.dead_cycles = 0;
     }
 
-    /// Executes \openout, \write and \closeout nodes in shipping order (§1366).
-    fn run_whatsits(&mut self, p: &Node) {
-        match p {
-            Node::HList(b) | Node::VList(b) => {
-                for n in &b.list {
-                    match n {
-                        Node::HList(_) | Node::VList(_) => self.run_whatsits(n),
-                        Node::Whatsit(w) => self.out_what(w),
-                        Node::Glue { leader: Some(l), .. } => {
-                            if matches!(**l, Node::HList(_) | Node::VList(_)) {
-                                self.run_whatsits(l);
-                            }
-                        }
-                        _ => {}
-                    }
+    /// Executes \openout, \write and \closeout nodes in shipping order (§1366),
+    /// and resolves pdfTeX's whatsits (late literals, colour stacks,
+    /// \pdfsavepos), which need the position on the page.
+    fn run_whatsits(&mut self, p: &mut Node, hoff: Scaled, voff: Scaled, page_height: Scaled) {
+        let v0 = match p {
+            Node::HList(b) | Node::VList(b) => b.height,
+            _ => 0,
+        };
+        let mut f = |w: &mut crate::node::Whatsit, h: Scaled, v: Scaled| {
+            use crate::node::Whatsit;
+            match w {
+                Whatsit::Open { .. } | Whatsit::Write { .. } | Whatsit::Close { .. } => self.out_what(w),
+                Whatsit::LateSpecial { toks } => {
+                    let t = toks.clone();
+                    let s = self.expand_write_toks(&t);
+                    *w = Whatsit::Special { toks: s.into() };
                 }
+                Whatsit::Language { .. } | Whatsit::Special { .. } => {}
+                _ => self.pdf_ship_whatsit(w, (hoff + h, page_height - (voff + v))),
             }
-            _ => {}
-        }
+        };
+        crate::pdf::walk_whatsits(p, 0, v0, &mut f);
     }
 }

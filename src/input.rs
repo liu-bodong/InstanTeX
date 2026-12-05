@@ -27,6 +27,7 @@ pub const EVERY_JOB_TEXT: u8 = 12;
 pub const EVERY_CR_TEXT: u8 = 13;
 pub const MARK_TEXT: u8 = 14;
 pub const WRITE_TEXT: u8 = 15;
+pub const EVERY_EOF_TEXT: u8 = 16;
 
 // scanner status (§305)
 pub const NORMAL: u8 = 0;
@@ -50,6 +51,14 @@ pub struct FileLevel {
     pub terminal: bool,
     /// Source id for incremental compilation and source maps.
     pub source: u32,
+    /// A \read line from stream n (17 = the terminal): its end gives `cur_tok=0`.
+    pub read: Option<u8>,
+    /// The remaining lines of a \scantokens pseudo file (e-TeX's name 18 or 19).
+    pub pseudo: Option<std::collections::VecDeque<Vec<u8>>>,
+    /// A pseudo file shown with parentheses (\tracingscantokens; name 19).
+    pub traced: bool,
+    /// \everyeof has been inserted for this file.
+    pub eof_seen: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +70,15 @@ pub enum InputLevel {
 impl FileLevel {
     /// Reads the next line into `buf` (TeX's `input_ln`), returning false at end of file.
     pub fn input_ln(&mut self) -> bool {
+        if let Some(lines) = &mut self.pseudo {
+            return match lines.pop_front() {
+                Some(l) => {
+                    self.buf = l;
+                    true
+                }
+                None => false,
+            };
+        }
         if self.next >= self.data.len() {
             return false;
         }
@@ -169,7 +187,7 @@ impl Engine {
 
     /// Opens a file as a new input level (TeX's `begin_file_reading` + first line).
     pub fn push_file(&mut self, name: String, data: Rc<[u8]>, source: u32) {
-        let mut f = FileLevel { name, data, next: 0, buf: Vec::new(), loc: 0, state: MID_LINE, line: 1, terminal: false, source };
+        let mut f = FileLevel { name, data, next: 0, buf: Vec::new(), loc: 0, state: MID_LINE, line: 1, terminal: false, source, read: None, pseudo: None, traced: false, eof_seen: false };
         if !f.input_ln() {
             f.buf.clear();
         }
@@ -183,7 +201,7 @@ impl Engine {
 
     pub fn push_terminal(&mut self, text: &[u8]) {
         let data: Rc<[u8]> = Rc::from(text);
-        let mut f = FileLevel { name: String::new(), data, next: 0, buf: Vec::new(), loc: 0, state: NEW_LINE, line: 0, terminal: true, source: 0 };
+        let mut f = FileLevel { name: String::new(), data, next: 0, buf: Vec::new(), loc: 0, state: NEW_LINE, line: 0, terminal: true, source: 0, read: None, pseudo: None, traced: false, eof_seen: false };
         if f.input_ln() {
             let elc = self.eq.int[int::END_LINE_CHAR];
             if (0..256).contains(&elc) {
@@ -444,6 +462,13 @@ impl Engine {
             } else {
                 // §360: move to the next line of the file
                 f.state = NEW_LINE;
+                if f.read.is_some() {
+                    // a \read line has ended
+                    self.cur_cmd = 0;
+                    self.cur_chr = 0;
+                    self.cur_cs = 0;
+                    return true;
+                }
                 let terminal = f.terminal;
                 if terminal {
                     if self.input.len() > 1 {
@@ -457,11 +482,23 @@ impl Engine {
                 }
                 f.line += 1;
                 if !self.force_eof && !f.input_ln() {
+                    let ee = if f.eof_seen { None } else { self.eq.toks[crate::eqtb::toks::EVERY_EOF].clone() };
+                    if let Some(t) = ee {
+                        // fake one empty line, then the \everyeof tokens
+                        f.buf.clear();
+                        f.loc = 0;
+                        f.eof_seen = true;
+                        self.begin_token_list(t, EVERY_EOF_TEXT);
+                        return false;
+                    }
                     self.force_eof = true;
                 }
                 if self.force_eof {
-                    self.print_char(b')');
-                    self.open_parens -= 1;
+                    let InputLevel::File(f) = self.input.last().unwrap() else { unreachable!() };
+                    if f.pseudo.is_none() || f.traced {
+                        self.print_char(b')');
+                        self.open_parens -= 1;
+                    }
                     self.force_eof = false;
                     self.input.pop();
                     self.check_outer_validity();

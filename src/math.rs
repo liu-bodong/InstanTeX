@@ -546,6 +546,12 @@ impl Engine {
                 Node::Noad(n) => n.kind,
                 _ => FRACTION_NOAD,
             };
+            if r_type == RIGHT_NOAD {
+                // e-TeX: a \middle delimiter starts a new subformula
+                r_type = LEFT_NOAD;
+                m.style = style;
+                self.set_size(&mut m);
+            }
             q += 1;
         }
         if r_type == BIN_NOAD {
@@ -570,6 +576,7 @@ impl Engine {
         for (i, item) in list.into_iter().enumerate() {
             let mut t = ORD_NOAD;
             let mut pen = INF_PENALTY;
+            let mut is_right = false;
             let hl: Vec<Node>;
             match item {
                 Node::Noad(mut no) => {
@@ -583,7 +590,10 @@ impl Engine {
                             t = REL_NOAD;
                             pen = self.eq.int[int::REL_PENALTY];
                         }
-                        LEFT_NOAD | RIGHT_NOAD => t = self.make_left_right(&mut no, style, max_d, max_h),
+                        LEFT_NOAD | RIGHT_NOAD => {
+                            is_right = no.kind == RIGHT_NOAD;
+                            t = self.make_left_right(&mut no, style, max_d, max_h)
+                        }
                         _ => {}
                     }
                     hl = std::mem::take(&mut no.new_hlist);
@@ -648,7 +658,7 @@ impl Engine {
                     out.push(Node::Penalty(pen));
                 }
             }
-            r_type = t;
+            r_type = if is_right { OPEN_NOAD } else { t };
         }
         self.adjust_tail = saved_adjust;
         self.pre_adjust_tail = saved_pre;
@@ -1137,7 +1147,7 @@ impl Engine {
             self.pop_nest();
             w = -MAX_DIMEN;
         } else {
-            self.line_break(self.eq.int[int::DISPLAY_WIDOW_PENALTY]);
+            self.line_break(true);
             w = self.display_line_width();
         }
         // §1149
@@ -1186,6 +1196,7 @@ impl Engine {
                 Node::HList(x) | Node::VList(x) => (x.width, true),
                 Node::Rule { width, .. } => (*width, true),
                 Node::Kern { width, .. } | Node::Math { width, .. } => (*width, false),
+                Node::Whatsit(w) => (w.ref_dims().map_or(0, |d| d.0), false),
                 Node::Glue { glue: g, subtype, .. } => {
                     if b.glue_sign == STRETCHING {
                         if b.glue_order == g.stretch_order && g.stretch != 0 {
@@ -1491,13 +1502,15 @@ impl Engine {
                 None => q = vec![Node::Fraction(f)],
                 Some(p) => {
                     let Field::SubMlist(mut num) = std::mem::take(&mut f.numerator) else { unreachable!() };
-                    if !matches!(num.first(), Some(Node::Noad(n)) if n.kind == LEFT_NOAD) {
+                    if !matches!(num.first(), Some(Node::Noad(n)) if n.kind == LEFT_NOAD) || self.cur_list.delim_ptr.is_none() {
                         self.confusion("right");
                         return Vec::new();
                     }
-                    let left = num.remove(0);
-                    f.numerator = Field::SubMlist(num);
-                    q = vec![left, Node::Fraction(f), p];
+                    // e-TeX: the fraction takes what follows the most recent \left or \middle
+                    let d = self.cur_list.delim_ptr.unwrap() + 1;
+                    let rest = num.split_off(d.min(num.len()));
+                    f.numerator = Field::SubMlist(rest);
+                    q = num.into_iter().chain([Node::Fraction(f), p]).collect();
                 }
             }
         } else {
@@ -1512,12 +1525,17 @@ impl Engine {
 
     fn math_left_right(&mut self) {
         let t = self.cur_chr as u8;
-        if t == RIGHT_NOAD && self.cur_group != MATH_LEFT_GROUP {
+        if t != LEFT_NOAD && self.cur_group != MATH_LEFT_GROUP {
             if self.cur_group == MATH_SHIFT_GROUP {
                 self.scan_delimiter(false);
                 self.print_err("Extra ");
-                self.print_esc("right");
-                self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                if t == MIDDLE_NOAD {
+                    self.print_esc("middle");
+                    self.help(&["I'm ignoring a \\middle that had no matching \\left."]);
+                } else {
+                    self.print_esc("right");
+                    self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                }
                 self.error();
             } else {
                 self.off_save();
@@ -1525,9 +1543,21 @@ impl Engine {
         } else {
             let mut p = Noad::new(t);
             p.delim = self.scan_delimiter(false);
+            if t == MIDDLE_NOAD {
+                p.kind = RIGHT_NOAD;
+                p.subtype = MIDDLE_NOAD;
+            }
             if t == LEFT_NOAD {
                 self.push_math(MATH_LEFT_GROUP);
                 self.cur_list.list.push(Node::Noad(Box::new(p)));
+                self.cur_list.delim_ptr = Some(0);
+            } else if t == MIDDLE_NOAD {
+                let q = self.fin_mlist(Some(Node::Noad(Box::new(p))));
+                self.unsave();
+                self.push_math(MATH_LEFT_GROUP);
+                let d = q.len() - 1;
+                self.cur_list.list = q;
+                self.cur_list.delim_ptr = Some(d);
             } else {
                 let q = self.fin_mlist(Some(Node::Noad(Box::new(p))));
                 self.unsave();

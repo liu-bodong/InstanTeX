@@ -21,7 +21,14 @@ impl Engine {
             }
             match self.cur_cmd {
                 TOP_BOT_MARK => {
-                    if let Some(m) = self.cur_mark[self.cur_chr as usize].clone() {
+                    let t = (self.cur_chr % MARKS_CODE) as usize;
+                    if self.cur_chr >= MARKS_CODE {
+                        self.scan_register_num();
+                    } else {
+                        self.cur_val = 0;
+                    }
+                    let m = if self.cur_val == 0 { self.cur_mark[t].clone() } else { self.marks.get(&(self.cur_val as u16)).and_then(|c| c[t].clone()) };
+                    if let Some(m) = m {
                         self.begin_token_list(m, MARK_TEXT);
                     }
                 }
@@ -55,6 +62,32 @@ impl Engine {
                     }
                     self.cur_tok = t;
                     self.back_input();
+                }
+                NO_EXPAND if self.cur_chr == 1 => {
+                    // \pdfprimitive
+                    let save = self.scanner_status;
+                    self.scanner_status = NORMAL;
+                    self.get_token();
+                    self.scanner_status = save;
+                    if let Some(p) = self.prim_copy(self.cur_cs) {
+                        let (cmd, chr) = match self.eq.meaning[p as usize] {
+                            crate::token::Meaning::Cmd(c, x) => (c, x),
+                            _ => unreachable!(),
+                        };
+                        if cmd > MAX_COMMAND {
+                            self.cur_cmd = cmd;
+                            self.cur_chr = chr;
+                            self.cur_cs = 0;
+                            self.cur_tok = Token::Char(cmd, chr);
+                            self.expand();
+                        } else {
+                            let t = self.cur_tok;
+                            self.back_input();
+                            if let Some(InputLevel::Toks { list, .. }) = self.input.last_mut() {
+                                *list = Rc::from(vec![Token::Cs(self.frozen_primitive), t]);
+                            }
+                        }
+                    }
                 }
                 NO_EXPAND => {
                     let save = self.scanner_status;
@@ -98,7 +131,9 @@ impl Engine {
                     }
                 }
                 INPUT => {
-                    if self.cur_chr > 0 {
+                    if self.cur_chr == 2 {
+                        self.pseudo_start();
+                    } else if self.cur_chr > 0 {
                         self.force_eof = true;
                     } else if self.name_in_progress {
                         self.insert_relax();
@@ -206,6 +241,9 @@ impl Engine {
 
     fn conv_toks(&mut self) {
         let c = self.cur_chr;
+        if c > FONT_NAME_CODE && c < JOB_NAME_CODE {
+            return self.conv_toks_etex(c);
+        }
         match c {
             NUMBER_CODE | ROMAN_NUMERAL_CODE => self.scan_int(),
             STRING_CODE | MEANING_CODE => {
@@ -612,7 +650,7 @@ impl Engine {
                 let t = m.toks.clone();
                 self.token_show(&t);
             }
-        } else if self.cur_cmd == TOP_BOT_MARK {
+        } else if self.cur_cmd == TOP_BOT_MARK && self.cur_chr < MARKS_CODE {
             self.print_char(b':');
             self.print_ln();
             if let Some(m) = self.cur_mark[self.cur_chr as usize].clone() {

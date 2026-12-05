@@ -1,5 +1,6 @@
 //! Assignments: \def, \let, registers, codes, fonts, … (tex.web §1208–§1280).
 
+use crate::input::{InputLevel, DEFINING, NEW_LINE, NORMAL};
 use crate::arith::*;
 use crate::cmd::*;
 use crate::engine::Engine;
@@ -363,6 +364,16 @@ impl Engine {
                 self.scan_int();
                 if c == 0 {
                     self.dead_cycles = self.cur_val;
+                } else if c == 2 {
+                    // e-TeX's \interactionmode
+                    if !(0..=3).contains(&self.cur_val) {
+                        self.print_err("Bad interaction mode");
+                        self.help(&["Modes are 0=batch, 1=nonstop, 2=scroll, and", "3=errorstop. Proceed, and I'll ignore this case."]);
+                        self.int_error(self.cur_val);
+                    } else {
+                        self.cur_chr = self.cur_val as u32;
+                        self.new_interaction();
+                    }
                 } else {
                     self.insert_penalties = self.cur_val;
                 }
@@ -381,6 +392,24 @@ impl Engine {
                         _ => bx.height = v,
                     }
                 }
+            }
+            SET_SHAPE if self.cur_chr > 0 => {
+                let q = self.cur_chr as usize - 1;
+                self.scan_optional_equals();
+                self.scan_int();
+                let n = self.cur_val;
+                let pens = if n <= 0 {
+                    None
+                } else {
+                    let mut v = Vec::with_capacity(n as usize + 1);
+                    v.push(n);
+                    for _ in 0..n {
+                        self.scan_int();
+                        v.push(self.cur_val);
+                    }
+                    Some(Rc::new(v))
+                };
+                self.eq_define(Slot::EtexPen(q as u8), Value::Pens(pens), global);
             }
             SET_SHAPE => {
                 self.scan_optional_equals();
@@ -419,31 +448,48 @@ impl Engine {
                 let n = self.cur_chr;
                 self.scan_font_ident();
                 let f = self.cur_val as usize;
-                self.scan_optional_equals();
-                self.scan_int();
-                if n == 0 {
-                    self.fonts[f].hyphen_char = self.cur_val;
+                if n == 6 {
+                    self.fonts[f].set_no_ligatures();
+                } else if n < 2 {
+                    self.scan_optional_equals();
+                    self.scan_int();
+                    if n == 0 {
+                        self.fonts[f].hyphen_char = self.cur_val;
+                    } else {
+                        self.fonts[f].skew_char = self.cur_val;
+                    }
                 } else {
-                    self.fonts[f].skew_char = self.cur_val;
+                    self.scan_char_num();
+                    let c = self.cur_val as usize;
+                    self.scan_optional_equals();
+                    self.scan_int();
+                    match crate::tfm::Font::pdf_code_index(n) {
+                        Some(k) => self.fonts[f].set_pdf_code(k, c, self.cur_val),
+                        None => self.fonts[f].set_tag_code(c as u16, self.cur_val),
+                    }
                 }
             }
+            DEF_FONT if self.cur_chr > 0 => self.new_derived_font(global),
             DEF_FONT => self.new_font(global),
-            SET_INTERACTION => {
-                self.print_ln();
-                self.interaction = match self.cur_chr {
-                    0 => crate::engine::Interaction::Batch,
-                    1 => crate::engine::Interaction::NonStop,
-                    2 => crate::engine::Interaction::Scroll,
-                    _ => crate::engine::Interaction::ErrorStop,
-                };
-                self.selector = if self.interaction == crate::engine::Interaction::Batch { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
-            }
+            SET_INTERACTION => self.new_interaction(),
             _ => {
                 self.print_err("This can't happen (prefix)");
                 self.error();
             }
         }
         self.after_assignment_token();
+    }
+
+    /// TeX's `new_interaction` (§1265), with `cur_chr` the new mode.
+    pub fn new_interaction(&mut self) {
+        self.print_ln();
+        self.interaction = match self.cur_chr {
+            0 => crate::engine::Interaction::Batch,
+            1 => crate::engine::Interaction::NonStop,
+            2 => crate::engine::Interaction::Scroll,
+            _ => crate::engine::Interaction::ErrorStop,
+        };
+        self.selector = if self.interaction == crate::engine::Interaction::Batch { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
     }
 
     fn after_assignment_token(&mut self) {
@@ -580,6 +626,95 @@ impl Engine {
         }
     }
 
+    /// pdfTeX's `new_letterspaced_font` (chr 1) and `make_font_copy` (chr 2).
+    fn new_derived_font(&mut self, global: bool) {
+        let which = self.cur_chr;
+        self.get_r_token();
+        let u = self.cur_cs;
+        let t = self.font_id_text_for(u);
+        self.define_cs(u, Meaning::Cmd(SET_FONT, 0), global);
+        self.scan_optional_equals();
+        self.scan_font_ident();
+        let k = self.cur_val as usize;
+        let f = if which == 1 {
+            self.scan_int();
+            let e = self.cur_val.clamp(-1000, 1000);
+            self.letter_space_font(u, k, e)
+        } else {
+            self.copy_font_info(k)
+        };
+        self.define_cs(u, Meaning::Cmd(SET_FONT, f as u32), global);
+        let idc = self.fonts[f].id_cs;
+        self.cs_names[idc as usize] = t;
+    }
+
+    fn letter_space_font(&mut self, u: u32, f: usize, e: i32) -> usize {
+        let name = self.fonts[f].name.clone();
+        let size = self.fonts[f].size;
+        let k = self.read_font_info(u, &name, size);
+        if self.scan_keyword("nolig") {
+            self.fonts[k].set_no_ligatures();
+        }
+        if k == 0 {
+            return 0;
+        }
+        if self.fonts[k].param(6) == 0 && self.fonts[f].param(6) > 0 {
+            self.fonts[k].params[6] = self.fonts[f].param(6);
+        }
+        if self.fonts[k].param(6) == 0 {
+            self.pdf_warning("\\letterspacefont", "font has zero em size (\\fontdimen6)", true, true);
+        }
+        let add = crate::arith::round_xn_over_d(self.fonts[k].param(6), e, 1000);
+        for w in self.fonts[k].width.iter_mut() {
+            *w += add;
+        }
+        let mut n = self.fonts[k].name.clone();
+        if e > 0 {
+            n.push(b'+');
+        }
+        n.extend_from_slice(e.to_string().as_bytes());
+        n.extend_from_slice(b"ls");
+        self.fonts[k].name = n;
+        let w = crate::arith::round_xn_over_d(self.fonts[f].param(6), e, 2000);
+        self.fonts[k].letterspace = Some((f, w));
+        k
+    }
+
+    fn copy_font_info(&mut self, f: usize) -> usize {
+        if self.fonts[f].letterspace.is_some() {
+            self.pdf_error("\\pdfcopyfont", "cannot copy a letterspaced font");
+        }
+        let mut font = self.fonts[f].clone();
+        font.area = b"///...".to_vec();
+        let k = self.fonts.len();
+        let key = format!("\u{1}FONT{k}");
+        let cs = self.intern(key.as_bytes());
+        self.eq.meaning[cs as usize] = Meaning::Cmd(SET_FONT, k as u32);
+        self.eq.meaning_level[cs as usize] = 1;
+        self.font_id_cs.insert(cs);
+        font.id_cs = cs;
+        self.fonts.push(font);
+        let p = self.font_paths[f].clone();
+        self.font_paths.push(p);
+        k
+    }
+
+    fn font_id_text_for(&self, u: u32) -> Vec<u8> {
+        if u >= HASH_BASE {
+            self.cs_names[u as usize].clone()
+        } else if u >= SINGLE_BASE {
+            if u == NULL_CS {
+                b"FONT".to_vec()
+            } else {
+                vec![(u - SINGLE_BASE) as u8]
+            }
+        } else {
+            let mut v = b"FONT".to_vec();
+            v.push((u - ACTIVE_BASE) as u8);
+            v
+        }
+    }
+
     /// TeX's `new_font` (§1257).
     fn new_font(&mut self, global: bool) {
         self.get_r_token();
@@ -629,7 +764,7 @@ impl Engine {
         self.name_in_progress = false;
         let mut found = None;
         for f in 1..self.fonts.len() {
-            if self.fonts[f].name == name {
+            if self.fonts[f].name == name && self.fonts[f].area != b"///..." {
                 let fs = self.fonts[f].size;
                 if s > 0 {
                     if s == fs {
@@ -698,15 +833,82 @@ impl Engine {
 
     /// `\read n to \cs` (§482–§486). Only the terminal-less behaviour is supported:
     /// unopened streams yield an empty line.
-    fn read_toks(&mut self, n: i32, _p: u32, _j: u32) -> Vec<Token> {
+    /// TeX's `read_toks` (§482), with e-TeX's \readline when `j == 1`.
+    fn read_toks(&mut self, n: i32, r: u32, j: u32) -> Vec<Token> {
+        self.scanner_status = DEFINING;
+        self.warning_index = r;
         let m = if (0..=15).contains(&n) { n as usize } else { 16 };
-        if !self.read_open[m] {
-            if n < 0 {
+        let s = self.align_state;
+        self.align_state = 1_000_000;
+        let mut out: Vec<Token> = Vec::new();
+        loop {
+            // §483: input and store tokens from the next line of the file
+            if !self.read_open[m] {
                 self.fatal_error("*** (cannot \\read from terminal in nonstop modes)");
+                break;
             }
-            return Vec::new();
+            let (data, next) = self.read_files[m].clone().unwrap();
+            let mut f = crate::input::FileLevel { name: String::new(), data, next, buf: Vec::new(), loc: 0, state: NEW_LINE, line: 0, terminal: true, source: 0, read: Some(m as u8), pseudo: None, traced: false, eof_seen: false };
+            if !f.input_ln() {
+                self.read_open[m] = false;
+                self.read_files[m] = None;
+                if self.align_state != 1_000_000 {
+                    self.scan_buf = out.clone();
+                    self.runaway();
+                    self.print_err("File ended within ");
+                    self.print_esc("read");
+                    self.help(&["This \\read has unbalanced braces."]);
+                    self.align_state = 1_000_000;
+                    f.buf.clear();
+                    self.error();
+                }
+            } else if let Some(rf) = self.read_files[m].as_mut() {
+                rf.1 = f.next;
+            }
+            let elc = self.eq.int[int::END_LINE_CHAR];
+            if (0..256).contains(&elc) {
+                f.buf.push(elc as u8);
+            }
+            if j == 1 {
+                // e-TeX's \readline
+                for &c in &f.buf {
+                    out.push(if c == b' ' { SPACE_TOKEN } else { Token::Char(OTHER_CHAR, c as u32) });
+                }
+            } else {
+                self.input.push(InputLevel::File(f));
+                let depth = self.input.len();
+                loop {
+                    self.get_token();
+                    if self.cur_cmd == 0 && self.cur_chr == 0 && self.cur_cs == 0 {
+                        break;
+                    }
+                    if self.align_state < 1_000_000 {
+                        loop {
+                            self.get_token();
+                            if self.cur_cmd == 0 && self.cur_chr == 0 && self.cur_cs == 0 {
+                                break;
+                            }
+                        }
+                        self.align_state = 1_000_000;
+                        break;
+                    }
+                    out.push(self.cur_tok);
+                    self.scan_buf = out.clone();
+                }
+                // end_file_reading
+                while self.input.len() > depth {
+                    self.input.pop();
+                }
+                self.input.pop();
+            }
+            if self.align_state == 1_000_000 {
+                break;
+            }
         }
-        Vec::new()
+        self.scan_buf.clear();
+        self.scanner_status = NORMAL;
+        self.align_state = s;
+        out
     }
 
     pub fn report_illegal_case(&mut self) {

@@ -33,22 +33,23 @@ impl Token {
 pub const SPACE_TOKEN: Token = Token::Char(10, b' ' as u32);
 
 // Control-sequence ids.
-pub const ACTIVE_BASE: u32 = 0;
-pub const SINGLE_BASE: u32 = 256;
-pub const NULL_CS: u32 = 512;
-pub const FROZEN_PROTECTION: u32 = 513;
-pub const FROZEN_CR: u32 = 514;
-pub const FROZEN_END_GROUP: u32 = 515;
-pub const FROZEN_RIGHT: u32 = 516;
-pub const FROZEN_FI: u32 = 517;
-pub const FROZEN_END_TEMPLATE: u32 = 518;
-pub const FROZEN_ENDV: u32 = 519;
-pub const FROZEN_RELAX: u32 = 520;
-pub const END_WRITE: u32 = 521;
-pub const FROZEN_DONT_EXPAND: u32 = 522;
-pub const FROZEN_NULL_FONT: u32 = 523;
-pub const UNDEFINED_CONTROL_SEQUENCE: u32 = 524;
-pub const HASH_BASE: u32 = 525;
+/// Id 0 is never a control sequence (TeX's `cur_cs=0` means a character).
+pub const ACTIVE_BASE: u32 = 1;
+pub const SINGLE_BASE: u32 = 257;
+pub const NULL_CS: u32 = 513;
+pub const FROZEN_PROTECTION: u32 = 514;
+pub const FROZEN_CR: u32 = 515;
+pub const FROZEN_END_GROUP: u32 = 516;
+pub const FROZEN_RIGHT: u32 = 517;
+pub const FROZEN_FI: u32 = 518;
+pub const FROZEN_END_TEMPLATE: u32 = 519;
+pub const FROZEN_ENDV: u32 = 520;
+pub const FROZEN_RELAX: u32 = 521;
+pub const END_WRITE: u32 = 522;
+pub const FROZEN_DONT_EXPAND: u32 = 523;
+pub const FROZEN_NULL_FONT: u32 = 524;
+pub const UNDEFINED_CONTROL_SEQUENCE: u32 = 525;
+pub const HASH_BASE: u32 = 526;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Macro {

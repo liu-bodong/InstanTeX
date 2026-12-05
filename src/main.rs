@@ -37,6 +37,19 @@ fn main() {
     e.echo_terminal = !quiet;
     if etex {
         instantex::etex::enter_extended_mode(&mut e);
+        if !ini {
+            // What the pdftex format sets from pdftexconfig.tex.
+            use instantex::eqtb::{dimen, int};
+            e.eq.int[int::PDF_OUTPUT] = 1;
+            e.eq.int[int::PDF_MINOR_VERSION] = 5;
+            e.eq.int[int::PDF_COMPRESS_LEVEL] = 9;
+            e.eq.int[int::PDF_DECIMAL_DIGITS] = 3;
+            e.eq.int[int::PDF_PK_RESOLUTION] = 600;
+            e.eq.dimen[dimen::PDF_PAGE_HEIGHT] = 55380990; // 297 true mm
+            e.eq.dimen[dimen::PDF_PAGE_WIDTH] = 39158276; // 210 true mm
+            e.eq.dimen[dimen::PDF_H_ORIGIN] = 4736286; // 1 true in
+            e.eq.dimen[dimen::PDF_V_ORIGIN] = 4736286;
+        }
     }
     let stem = jobname.unwrap_or_else(|| PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "texput".into()));
     e.job_name = stem.clone().into_bytes();
@@ -57,7 +70,18 @@ fn main() {
     let pages = e.shipped.len();
     let mut pdf_bytes = 0;
     if pdf && pages > 0 {
-        let data = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, true);
+        let pages_attr = match e.eq.toks[instantex::eqtb::toks::PDF_PAGES_ATTR].clone() {
+            Some(t) => e.tokens_to_string(&t),
+            None => Vec::new(),
+        };
+        let doc = instantex::pdf::DocInfo {
+            pdf: &e.pdf,
+            pages_attr,
+            link_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_LINK_MARGIN],
+            dest_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_DEST_MARGIN],
+            compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
+        };
+        let data = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
         pdf_bytes = data.len();
         let out = cwd.join(format!("{stem}.pdf"));
         if let Err(err) = std::fs::write(&out, &data) {

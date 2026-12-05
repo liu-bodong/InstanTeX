@@ -88,6 +88,13 @@ impl Engine {
                     }
                 }
                 Node::Kern { width, .. } | Node::Math { width, .. } => x += *width,
+                Node::Whatsit(wt) => {
+                    if let Some((ww, wh, wd)) = wt.ref_dims() {
+                        x += ww;
+                        h = h.max(wh);
+                        d = d.max(wd);
+                    }
+                }
                 _ => {}
             }
             i += 1;
@@ -246,6 +253,13 @@ impl Engine {
                 Node::Kern { width, .. } => {
                     x += d + *width;
                     d = 0;
+                }
+                Node::Whatsit(wt) => {
+                    if let Some((ww, wh, wd)) = wt.ref_dims() {
+                        x += d + wh;
+                        d = wd;
+                        w = w.max(ww);
+                    }
                 }
                 _ => {}
             }

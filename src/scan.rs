@@ -75,7 +75,7 @@ impl Engine {
         self.error();
     }
 
-    fn scan_optional_space(&mut self) {
+    pub(crate) fn scan_optional_space(&mut self) {
         self.get_x_token();
         if self.cur_cmd != SPACER {
             self.back_input();
@@ -102,6 +102,9 @@ impl Engine {
         self.radix = 0;
         let mut ok_so_far = true;
         let negative = self.get_nonblank_nonsign();
+        while self.frozen_primitive != 0 && self.cur_tok == Token::Cs(self.frozen_primitive) {
+            self.reset_cur_tok_for_prim();
+        }
         if self.cur_tok == other(b'`') {
             self.get_token();
             let v: u32 = match self.cur_tok {
@@ -182,6 +185,9 @@ impl Engine {
     /// TeX's `scan_something_internal` (§413). Results go to `cur_val`
     /// (`cur_glue` for glue, `cur_toks` for token lists).
     pub fn scan_something_internal(&mut self, level: u8, negative: bool) {
+        while self.cur_cmd == IGNORE_SPACES && self.cur_chr == 1 {
+            self.reset_cur_tok_for_prim();
+        }
         let m = self.cur_chr;
         match self.cur_cmd {
             DEF_CODE => {
@@ -262,7 +268,11 @@ impl Engine {
                 self.cur_val_level = INT_VAL;
             }
             SET_PAGE_INT => {
-                self.cur_val = if m == 0 { self.dead_cycles } else { self.insert_penalties };
+                self.cur_val = match m {
+                    0 => self.dead_cycles,
+                    2 => self.interaction as i32,
+                    _ => self.insert_penalties,
+                };
                 self.cur_val_level = INT_VAL;
             }
             SET_PAGE_DIMEN => {
@@ -276,6 +286,15 @@ impl Engine {
                     self.page.so_far[m as usize]
                 };
                 self.cur_val_level = DIMEN_VAL;
+            }
+            SET_SHAPE if m > 0 => {
+                // e-TeX: fetch a penalties array element
+                self.scan_int();
+                self.cur_val = match &self.eq.etex_pens[m as usize - 1] {
+                    Some(q) if self.cur_val >= 0 => q[self.cur_val.min(q[0]) as usize],
+                    _ => 0,
+                };
+                self.cur_val_level = INT_VAL;
             }
             SET_SHAPE => {
                 self.cur_val = self.eq.par_shape.as_ref().map_or(0, |s| s.len() as i32);
@@ -307,7 +326,19 @@ impl Engine {
             ASSIGN_FONT_INT => {
                 self.scan_font_ident();
                 let f = self.cur_val as usize;
-                self.cur_val = if m == 0 { self.fonts[f].hyphen_char } else { self.fonts[f].skew_char };
+                self.cur_val = match m {
+                    0 => self.fonts[f].hyphen_char,
+                    1 => self.fonts[f].skew_char,
+                    6 => self.fonts[f].test_no_ligatures(),
+                    _ => {
+                        self.scan_char_num();
+                        let c = self.cur_val as usize;
+                        match crate::tfm::Font::pdf_code_index(m) {
+                            Some(k) => self.fonts[f].get_pdf_code(k, c),
+                            None => self.fonts[f].get_tag_code(c as u16),
+                        }
+                    }
+                };
                 self.cur_val_level = INT_VAL;
             }
             REGISTER => {

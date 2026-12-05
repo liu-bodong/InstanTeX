@@ -36,11 +36,13 @@ pub struct ListState {
     pub mode_line: i32,
     /// Math mode's `incompleat_noad` (a fraction waiting for its denominator).
     pub incompleat: Option<Box<Fraction>>,
+    /// e-TeX's `delim_ptr`: index of the most recent \left or \middle noad in a math left group.
+    pub delim_ptr: Option<usize>,
 }
 
 impl ListState {
     pub fn new(mode: i32) -> ListState {
-        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0, incompleat: None }
+        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0, incompleat: None, delim_ptr: None }
     }
 }
 
@@ -135,6 +137,8 @@ pub struct Engine {
     pub dead_cycles: i32,
     pub insert_penalties: i32,
     pub cur_mark: [Option<TokList>; 5],
+    /// e-TeX's mark classes other than 0: top, first, bot, split first, split bot.
+    pub marks: std::collections::BTreeMap<u16, [Option<TokList>; 5]>,
     // --- line breaking / hyphenation
     pub hyph: Hyphenator,
     pub just_box: Option<Box<Node>>,
@@ -186,12 +190,24 @@ pub struct Engine {
     pub use_err_help: bool,
     /// e-TeX extended mode (with pdfTeX's primitives), as `pdftex -etex`.
     pub etex: bool,
+    /// pdfTeX's `frozen_primitive`: the internal form of \pdfprimitive (0 until e-TeX mode).
+    pub frozen_primitive: u32,
+    /// main_control should dispatch `cur_cmd` again without fetching (`goto reswitch`).
+    pub reswitch: bool,
+    /// e-TeX's `page_disc` and `split_disc`: items discarded at page and split tops.
+    pub page_disc: Vec<Node>,
+    pub split_disc: Vec<Node>,
+    /// Unhashed copies of primitives (pdfTeX's `prim_eqtb`), by name.
+    pub prim_copies: HashMap<Vec<u8>, u32>,
     /// pdfTeX's `is_in_csname`, for `\ifincsname`.
     pub is_in_csname: bool,
     /// When the run started, for `\pdfelapsedtime`.
     pub start_time: std::time::Instant,
     /// pdfTeX's `\pdfrandomseed`.
     pub random_seed: i32,
+    pub randoms: crate::random::Randoms,
+    /// pdfTeX's document-level PDF state (objects, outlines, destinations).
+    pub pdf: crate::pdfext::PdfState,
     /// The token list being built by the current scanner, shown by `runaway` (TeX's temp_head/def_ref/hold_head).
     pub scan_buf: Vec<Token>,
     pub long_help_seen: bool,
@@ -261,6 +277,7 @@ impl Engine {
             dead_cycles: 0,
             insert_penalties: 0,
             cur_mark: [None, None, None, None, None],
+            marks: std::collections::BTreeMap::new(),
             hyph: Hyphenator::new(),
             just_box: None,
             selector: TERM_AND_LOG,
@@ -303,9 +320,16 @@ impl Engine {
             align: None,
             help: Vec::new(),
             use_err_help: false,
+            page_disc: Vec::new(),
+            split_disc: Vec::new(),
+            reswitch: false,
+            frozen_primitive: 0,
+            prim_copies: HashMap::new(),
             etex: false,
             is_in_csname: false,
             start_time: std::time::Instant::now(),
+            randoms: crate::random::Randoms::new(0),
+            pdf: crate::pdfext::PdfState::default(),
             random_seed: (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_micros()).unwrap_or(0) as i32 * 1000) & 0x7FFF_FFFF,
             scan_buf: Vec::new(),
             long_help_seen: false,
@@ -317,6 +341,7 @@ impl Engine {
             file_cache: HashMap::new(),
         };
         e.cs_names = Vec::with_capacity(4096);
+        e.cs_names.push(Vec::new()); // id 0: not a control sequence
         for c in 0..256u32 {
             e.cs_names.push(vec![c as u8]);
         }
@@ -387,6 +412,9 @@ impl Engine {
             self.print("inside a group at level ");
             self.print_int((self.cur_level - 1) as i64);
             self.print_char(b')');
+            if self.etex {
+                self.show_save_groups();
+            }
         }
         while let Some(c) = self.cond_stack.pop() {
             self.print_nl("(");
@@ -591,7 +619,7 @@ impl Engine {
 
     pub fn push_nest(&mut self) {
         let line = self.line();
-        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None };
+        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
         let old = std::mem::replace(&mut self.cur_list, new);
         self.nest.push(old);
     }
@@ -995,8 +1023,11 @@ impl Engine {
     }
 
     pub fn line(&self) -> i32 {
-        for l in self.input.iter().rev() {
+        for (i, l) in self.input.iter().enumerate().rev() {
             if let InputLevel::File(f) = l {
+                if f.terminal && i > 0 {
+                    continue;
+                }
                 return f.line;
             }
         }
@@ -1030,7 +1061,7 @@ impl Engine {
         loop {
             let level = self.input[base].clone();
             let (is_file, bottom_line) = match &level {
-                InputLevel::File(f) => (true, !f.terminal || base == 0),
+                InputLevel::File(f) => (true, (!f.terminal && f.pseudo.is_none()) || base == 0),
                 _ => (false, false),
             };
             if base == top - 1 || bottom_line || nn < ecl {
@@ -1045,7 +1076,15 @@ impl Engine {
                     let l;
                     match &level {
                         InputLevel::File(f) => {
-                            if f.terminal {
+                            if let Some(m) = f.read {
+                                self.print_nl("<read ");
+                                if m == 17 {
+                                    self.print_char(b'*');
+                                } else {
+                                    self.print_int(m as i64);
+                                }
+                                self.print_char(b'>');
+                            } else if f.terminal {
                                 if base == 0 {
                                     self.print_nl("<*>");
                                 } else {
@@ -1097,6 +1136,7 @@ impl Engine {
                                 EVERY_CR_TEXT => self.print_nl("<everycr> "),
                                 MARK_TEXT => self.print_nl("<mark> "),
                                 WRITE_TEXT => self.print_nl("<write> "),
+                                crate::input::EVERY_EOF_TEXT => self.print_nl("<everyeof> "),
                                 _ => self.print_nl("?"),
                             }
                             l = self.tally;

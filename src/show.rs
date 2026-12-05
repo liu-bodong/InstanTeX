@@ -4,6 +4,7 @@ use crate::arith::NULL_FLAG;
 use crate::engine::Engine;
 use crate::eqtb::{glue, int};
 use crate::node::*;
+use crate::cmd::{PDF_FAKE_SPACE_CODE, PDF_INTERWORD_SPACE_OFF_CODE, PDF_INTERWORD_SPACE_ON_CODE, PDF_RUNNING_LINK_OFF_CODE, PDF_RUNNING_LINK_ON_CODE};
 
 impl Engine {
     pub fn show_box(&mut self, p: &Node) {
@@ -72,6 +73,34 @@ impl Engine {
         self.print_char(b'{');
         self.show_token_list(t, crate::engine::MAX_PRINT_LINE - 10);
         self.print_char(b'}');
+    }
+
+    /// `print_mark` for the text of a pdfTeX whatsit.
+    fn print_pdf_data(&mut self, d: &PdfData) {
+        match d {
+            PdfData::Toks(t) => self.print_mark(t),
+            PdfData::Str(s) => {
+                self.print_char(b'{');
+                let lim = crate::engine::MAX_PRINT_LINE - 10;
+                if s.len() > lim {
+                    self.print_bytes(&s[..lim]);
+                    self.print_esc("ETC.");
+                } else {
+                    self.print_bytes(s);
+                }
+                self.print_char(b'}');
+            }
+        }
+    }
+
+    /// pdfTeX's display of a <rule spec>.
+    fn print_pdf_rule(&mut self, w: i32, h: i32, d: i32) {
+        self.print("(");
+        self.print_rule_dimen(h);
+        self.print_char(b'+');
+        self.print_rule_dimen(d);
+        self.print(")x");
+        self.print_rule_dimen(w);
     }
 
     fn display_node(&mut self, p: &Node) {
@@ -151,6 +180,138 @@ impl Engine {
                 Whatsit::Special { toks } => {
                     self.print_esc("special");
                     self.print_mark(toks);
+                }
+                Whatsit::LateSpecial { toks } => {
+                    self.print_esc("special");
+                    self.print(" shipout");
+                    self.print_mark(toks);
+                }
+                Whatsit::PdfLiteral { mode, late, data } => {
+                    self.print_esc("pdfliteral");
+                    if *late {
+                        self.print(" shipout");
+                    }
+                    match *mode {
+                        DIRECT_PAGE => self.print(" page"),
+                        DIRECT_ALWAYS => self.print(" direct"),
+                        _ => {}
+                    }
+                    self.print_pdf_data(data);
+                }
+                Whatsit::PdfColorStack { stack, cmd, data } => {
+                    self.print_esc("pdfcolorstack ");
+                    self.print_int(*stack as i64);
+                    self.print(match *cmd {
+                        COLORSTACK_SET => " set ",
+                        COLORSTACK_PUSH => " push ",
+                        COLORSTACK_POP => " pop",
+                        _ => " current",
+                    });
+                    if let Some(d) = data {
+                        self.print_pdf_data(d);
+                    }
+                }
+                Whatsit::PdfSetMatrix { data } => {
+                    self.print_esc("pdfsetmatrix");
+                    self.print_pdf_data(data);
+                }
+                Whatsit::PdfSave => self.print_esc("pdfsave"),
+                Whatsit::PdfRestore => self.print_esc("pdfrestore"),
+                Whatsit::PdfRefObj { n } => {
+                    self.print_esc("pdfrefobj");
+                    if let Some(crate::pdfext::PdfObj::Raw { stream, attr, file, data }) = self.pdf.objs.get(n).cloned() {
+                        if stream {
+                            if let Some(a) = attr {
+                                self.print(" attr");
+                                self.print_pdf_data(&PdfData::Str(a));
+                            }
+                            self.print(" stream");
+                        }
+                        if file {
+                            self.print(" file");
+                        }
+                        self.print_pdf_data(&PdfData::Str(data));
+                    }
+                }
+                Whatsit::PdfRefXForm { width, height, depth, .. } | Whatsit::PdfRefXImage { width, height, depth, .. } => {
+                    self.print_esc(if matches!(w, Whatsit::PdfRefXForm { .. }) { "pdfrefxform" } else { "pdfrefximage" });
+                    self.print("(");
+                    self.print_scaled(*height);
+                    self.print_char(b'+');
+                    self.print_scaled(*depth);
+                    self.print(")x");
+                    self.print_scaled(*width);
+                }
+                Whatsit::PdfAnnot { width, height, depth, data, .. } => {
+                    self.print_esc("pdfannot");
+                    self.print_pdf_rule(*width, *height, *depth);
+                    self.print_pdf_data(data);
+                }
+                Whatsit::PdfStartLink { width, height, depth, attr, action, user, .. } => {
+                    self.print_esc("pdfstartlink");
+                    self.print_pdf_rule(*width, *height, *depth);
+                    if let Some(a) = attr {
+                        self.print(" attr");
+                        self.print_pdf_data(a);
+                    }
+                    self.print(" action");
+                    if *user {
+                        self.print(" user");
+                    }
+                    self.print_pdf_data(action);
+                }
+                Whatsit::PdfEndLink => self.print_esc("pdfendlink"),
+                Whatsit::PdfDest { n, kind, zoom, width, height, depth } => {
+                    self.print_esc("pdfdest");
+                    self.print(" num");
+                    self.print_int(*n as i64);
+                    self.print(match *kind {
+                        PDF_DEST_XYZ => " xyz",
+                        PDF_DEST_FIT => " fit",
+                        PDF_DEST_FITH => " fith",
+                        PDF_DEST_FITV => " fitv",
+                        PDF_DEST_FITB => " fitb",
+                        PDF_DEST_FITBH => " fitbh",
+                        PDF_DEST_FITBV => " fitbv",
+                        _ => " fitr",
+                    });
+                    if let Some(z) = zoom {
+                        self.print(" zoom");
+                        self.print_int(*z as i64);
+                    }
+                    if *kind == PDF_DEST_FITR {
+                        self.print_pdf_rule(*width, *height, *depth);
+                    }
+                }
+                Whatsit::PdfThread { start, width, height, depth, id, .. } => {
+                    self.print_esc(if *start { "pdfstartthread" } else { "pdfthread" });
+                    self.print_pdf_rule(*width, *height, *depth);
+                    self.print(" id");
+                    self.print_pdf_data(id);
+                }
+                Whatsit::PdfEndThread => self.print_esc("pdfendthread"),
+                Whatsit::PdfSavePos => self.print_esc("pdfsavepos"),
+                Whatsit::PdfSnapRefPoint => self.print_esc("pdfsnaprefpoint"),
+                Whatsit::PdfSnapY { comp, glue, ratio } => {
+                    if *comp {
+                        self.print_esc("pdfsnapycomp");
+                        self.print_char(b' ');
+                        self.print_int(*ratio as i64);
+                    } else {
+                        self.print_esc("pdfsnapy");
+                        self.print_char(b' ');
+                        self.print_spec(glue, "");
+                    }
+                }
+                Whatsit::PdfSimple { code } => {
+                    self.print_esc(match *code {
+                        PDF_INTERWORD_SPACE_ON_CODE => "pdfinterwordspaceon",
+                        PDF_INTERWORD_SPACE_OFF_CODE => "pdfinterwordspaceoff",
+                        PDF_FAKE_SPACE_CODE => "pdffakespace",
+                        PDF_RUNNING_LINK_OFF_CODE => "pdfrunninglinkoff",
+                        PDF_RUNNING_LINK_ON_CODE => "pdfrunninglinkon",
+                        _ => "whatsit?",
+                    });
                 }
                 Whatsit::Language { lang, lhm, rhm } => {
                     self.print_esc("setlanguage");
@@ -251,8 +412,12 @@ impl Engine {
                 self.show_node_list(post);
                 self.show_prefix.pop();
             }
-            Node::Mark { toks } => {
+            Node::Mark { class, toks } => {
                 self.print_esc("mark");
+                if *class != 0 {
+                    self.print_char(b's');
+                    self.print_int(*class as i64);
+                }
                 self.print_mark(toks);
             }
             Node::Adjust { list, pre } => {
@@ -321,11 +486,11 @@ impl Engine {
                         self.print_delimiter(&n.delim);
                     }
                     _ => {
-                        self.print_esc("right");
+                        self.print_esc(if n.subtype == MIDDLE_NOAD { "middle" } else { "right" });
                         self.print_delimiter(&n.delim);
                     }
                 }
-                if n.subtype != NORMAL {
+                if n.subtype != NORMAL && n.kind < LEFT_NOAD {
                     if n.subtype == LIMITS {
                         self.print_esc("limits");
                     } else {

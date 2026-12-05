@@ -15,6 +15,7 @@ use crate::node::A_LEADERS;
 /// `pdftex -ini -etex` does before reading the first line.
 pub fn enter_extended_mode(e: &mut Engine) {
     e.etex = true;
+    e.randoms = crate::random::Randoms::new(e.random_seed);
     let saved = e.no_new_control_sequence;
     e.no_new_control_sequence = false;
     init_etex_primitives(e);
@@ -31,7 +32,125 @@ fn init_etex_primitives(e: &mut Engine) {
     for i in toks::TEX_COUNT..toks::COUNT {
         e.primitive(toks::NAMES[i], ASSIGN_TOKS, i as u32);
     }
+    e.primitive("eTeXrevision", CONVERT, ETEX_REVISION_CODE);
+    for (n, c) in [
+        ("expanded", EXPANDED_CODE),
+        ("pdftexrevision", PDFTEX_REVISION_CODE),
+        ("pdftexbanner", PDFTEX_BANNER_CODE),
+        ("pdffontname", PDF_FONT_NAME_CODE),
+        ("pdffontobjnum", PDF_FONT_OBJNUM_CODE),
+        ("pdffontsize", PDF_FONT_SIZE_CODE),
+        ("pdfpageref", PDF_PAGE_REF_CODE),
+        ("leftmarginkern", LEFT_MARGIN_KERN_CODE),
+        ("rightmarginkern", RIGHT_MARGIN_KERN_CODE),
+        ("pdfxformname", PDF_XFORM_NAME_CODE),
+        ("pdfescapestring", PDF_ESCAPE_STRING_CODE),
+        ("pdfescapename", PDF_ESCAPE_NAME_CODE),
+        ("pdfescapehex", PDF_ESCAPE_HEX_CODE),
+        ("pdfunescapehex", PDF_UNESCAPE_HEX_CODE),
+        ("pdfcreationdate", PDF_CREATION_DATE_CODE),
+        ("pdffilemoddate", PDF_FILE_MOD_DATE_CODE),
+        ("pdffilesize", PDF_FILE_SIZE_CODE),
+        ("pdfmdfivesum", PDF_MDFIVE_SUM_CODE),
+        ("pdffiledump", PDF_FILE_DUMP_CODE),
+        ("pdfmatch", PDF_MATCH_CODE),
+        ("pdflastmatch", PDF_LAST_MATCH_CODE),
+        ("pdfstrcmp", PDF_STRCMP_CODE),
+        ("pdfcolorstackinit", PDF_COLORSTACK_INIT_CODE),
+        ("pdfuniformdeviate", UNIFORM_DEVIATE_CODE),
+        ("pdfnormaldeviate", NORMAL_DEVIATE_CODE),
+        ("pdfinsertht", PDF_INSERT_HT_CODE),
+        ("pdfximagebbox", PDF_XIMAGE_BBOX_CODE),
+    ] {
+        e.primitive(n, CONVERT, c);
+    }
+    for (n, c) in [
+        ("pdfliteral", PDF_LITERAL_CODE),
+        ("pdfcolorstack", PDF_COLORSTACK_CODE),
+        ("pdfsetmatrix", PDF_SETMATRIX_CODE),
+        ("pdfsave", PDF_SAVE_CODE),
+        ("pdfrestore", PDF_RESTORE_CODE),
+        ("pdfobj", PDF_OBJ_CODE),
+        ("pdfrefobj", PDF_REFOBJ_CODE),
+        ("pdfxform", PDF_XFORM_CODE),
+        ("pdfrefxform", PDF_REFXFORM_CODE),
+        ("pdfximage", PDF_XIMAGE_CODE),
+        ("pdfrefximage", PDF_REFXIMAGE_CODE),
+        ("pdfannot", PDF_ANNOT_CODE),
+        ("pdfstartlink", PDF_START_LINK_CODE),
+        ("pdfendlink", PDF_END_LINK_CODE),
+        ("pdfoutline", PDF_OUTLINE_CODE),
+        ("pdfdest", PDF_DEST_CODE),
+        ("pdfthread", PDF_THREAD_CODE),
+        ("pdfstartthread", PDF_START_THREAD_CODE),
+        ("pdfendthread", PDF_END_THREAD_CODE),
+        ("pdfsavepos", PDF_SAVE_POS_CODE),
+        ("pdfsnaprefpoint", PDF_SNAP_REF_POINT_CODE),
+        ("pdfsnapy", PDF_SNAPY_CODE),
+        ("pdfsnapycomp", PDF_SNAPY_COMP_CODE),
+        ("pdfinfo", PDF_INFO_CODE),
+        ("pdfcatalog", PDF_CATALOG_CODE),
+        ("pdfnames", PDF_NAMES_CODE),
+        ("pdftrailer", PDF_TRAILER_CODE),
+        ("pdftrailerid", PDF_TRAILER_ID_CODE),
+        ("pdffontattr", PDF_FONT_ATTR_CODE),
+        ("pdfincludechars", PDF_INCLUDE_CHARS_CODE),
+        ("pdfmapfile", PDF_MAP_FILE_CODE),
+        ("pdfmapline", PDF_MAP_LINE_CODE),
+        ("pdfglyphtounicode", PDF_GLYPH_TO_UNICODE_CODE),
+        ("pdfnobuiltintounicode", PDF_NOBUILTIN_TOUNICODE_CODE),
+        ("pdfinterwordspaceon", PDF_INTERWORD_SPACE_ON_CODE),
+        ("pdfinterwordspaceoff", PDF_INTERWORD_SPACE_OFF_CODE),
+        ("pdffakespace", PDF_FAKE_SPACE_CODE),
+        ("pdfrunninglinkoff", PDF_RUNNING_LINK_OFF_CODE),
+        ("pdfrunninglinkon", PDF_RUNNING_LINK_ON_CODE),
+        ("pdfspacefont", PDF_SPACE_FONT_CODE),
+        ("pdffontexpand", PDF_FONT_EXPAND_CODE),
+        ("pdfresettimer", RESET_TIMER_CODE),
+        ("pdfsetrandomseed", SET_RANDOM_SEED_CODE),
+    ] {
+        e.primitive(n, EXTENSION, c);
+    }
     e.primitive("protected", PREFIX, 8);
+    e.primitive("scantokens", INPUT, 2);
+    e.primitive("letterspacefont", DEF_FONT, 1);
+    e.primitive("pdfcopyfont", DEF_FONT, 2);
+    e.primitive("pagediscards", UN_VBOX, LAST_BOX_CODE);
+    e.primitive("splitdiscards", UN_VBOX, VSPLIT_CODE);
+    e.primitive("middle", LEFT_RIGHT, crate::node::MIDDLE_NOAD as u32);
+    e.primitive("pdfprimitive", NO_EXPAND, 1);
+    if e.frozen_primitive == 0 {
+        let p = e.cs_names.len() as u32;
+        e.cs_names.push(b"pdfprimitive".to_vec());
+        e.eq.meaning.push(crate::token::Meaning::Cmd(IGNORE_SPACES, 1));
+        e.eq.meaning_level.push(1);
+        e.frozen_primitive = p;
+    }
+    for (n, c) in [("interlinepenalties", 1), ("clubpenalties", 2), ("widowpenalties", 3), ("displaywidowpenalties", 4)] {
+        e.primitive(n, SET_SHAPE, c);
+    }
+    for (n, c) in [
+        ("lpcode", 2),
+        ("rpcode", 3),
+        ("efcode", 4),
+        ("tagcode", 5),
+        ("pdfnoligatures", 6),
+        ("knbscode", 7),
+        ("stbscode", 8),
+        ("shbscode", 9),
+        ("knbccode", 10),
+        ("knaccode", 11),
+    ] {
+        e.primitive(n, ASSIGN_FONT_INT, c);
+    }
+    e.primitive("quitvmode", START_PAR, 2);
+    e.primitive("pdfoptionpdfminorversion", ASSIGN_INT, int::PDF_MINOR_VERSION as u32);
+    e.primitive("readline", READ_TO_CS, 1);
+    e.primitive("marks", MARK, MARKS_CODE);
+    for (n, c) in [("topmarks", 0), ("firstmarks", 1), ("botmarks", 2), ("splitfirstmarks", 3), ("splitbotmarks", 4)] {
+        e.primitive(n, TOP_BOT_MARK, c + MARKS_CODE);
+    }
+    e.primitive("interactionmode", SET_PAGE_INT, 2);
     e.primitive("unless", EXPAND_AFTER, 1);
     e.primitive("unexpanded", THE, 1);
     e.primitive("detokenize", THE, SHOW_TOKENS);
@@ -127,7 +246,16 @@ impl Engine {
                 let g = self.cur_glue;
                 if m == GLUE_STRETCH_ORDER_CODE { g.stretch_order as i32 } else { g.shrink_order as i32 }
             }
-            // \pdflastobj and friends: no objects, images, annotations or positions yet.
+            PDF_LAST_OBJ_CODE => self.pdf.last_obj,
+            PDF_LAST_XFORM_CODE => self.pdf.last_xform,
+            PDF_LAST_XIMAGE_CODE => self.pdf.last_ximage,
+            PDF_LAST_XIMAGE_PAGES_CODE => self.pdf.last_ximage_pages,
+            PDF_LAST_ANNOT_CODE => self.pdf.last_annot,
+            PDF_LAST_X_POS_CODE => self.pdf.last_x_pos,
+            PDF_LAST_Y_POS_CODE => self.pdf.last_y_pos,
+            PDF_RETVAL_CODE => self.pdf.retval,
+            PDF_LAST_XIMAGE_COLORDEPTH_CODE => self.pdf.last_ximage_colordepth,
+            PDF_LAST_LINK_CODE => self.pdf.last_link,
             _ => 0,
         }
     }
@@ -479,6 +607,40 @@ fn fract(x: i32, n: i32, d: i32, max_answer: i32, err: &mut bool) -> i32 {
 
 impl Engine {
     /// The primitive meaning of the control sequence `cs` (pdfTeX's `prim_lookup`).
+    /// An unhashed control sequence with the primitive meaning of `cs`, which
+    /// prints as the primitive's name (pdfTeX's `prim_eqtb_base+prim_lookup(..)`).
+    pub fn prim_copy(&mut self, cs: u32) -> Option<u32> {
+        let (cmd, chr) = self.prim_lookup(cs)?;
+        let name = self.cs_names[cs as usize].clone();
+        if let Some(&p) = self.prim_copies.get(&name) {
+            return Some(p);
+        }
+        let p = self.cs_names.len() as u32;
+        self.cs_names.push(name.clone());
+        self.eq.meaning.push(crate::token::Meaning::Cmd(cmd, chr));
+        self.eq.meaning_level.push(1);
+        self.prim_copies.insert(name, p);
+        Some(p)
+    }
+
+    /// pdfTeX's "Reset |cur_tok| for unexpandable primitives".
+    pub fn reset_cur_tok_for_prim(&mut self) {
+        self.get_token();
+        match self.prim_copy(self.cur_cs) {
+            Some(p) => {
+                self.set_cmd_from_cs(p);
+                self.cur_cs = p;
+                self.cur_tok = Token::Cs(p);
+            }
+            None => {
+                self.cur_cmd = RELAX;
+                self.cur_chr = 0;
+                self.cur_cs = crate::token::FROZEN_RELAX;
+                self.cur_tok = Token::Cs(crate::token::FROZEN_RELAX);
+            }
+        }
+    }
+
     pub fn prim_lookup(&self, cs: u32) -> Option<(u8, u32)> {
         if cs < crate::token::SINGLE_BASE || cs == crate::token::NULL_CS {
             return None;
@@ -846,7 +1008,353 @@ impl Engine {
     }
 
     /// Whether the math-left group whose list is `nest[q]` was begun by \middle.
-    fn left_group_is_middle(&self, _q: usize) -> bool {
-        false
+    fn left_group_is_middle(&self, q: usize) -> bool {
+        let ls = if q < self.nest.len() { &self.nest[q] } else { &self.cur_list };
+        match ls.delim_ptr.and_then(|d| ls.list.get(d)) {
+            Some(crate::node::Node::Noad(n)) => n.kind != crate::node::LEFT_NOAD,
+            _ => false,
+        }
     }
 }
+
+// ----------------------------------------------------------------------
+// e-TeX and pdfTeX `convert` commands (pdftex.web §470ff)
+
+pub const ETEX_REVISION: &str = ".6";
+pub const PDFTEX_REVISION: &str = "25";
+
+/// Formats a Unix time as a PDF date in UTC, like pdfTeX's `makepdftime`.
+pub fn pdf_date(t: i64) -> String {
+    let days = t.div_euclid(86400);
+    let secs = t.rem_euclid(86400);
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("D:{:04}{:02}{:02}{:02}{:02}{:02}Z", y, m, d, secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+fn now_epoch() -> i64 {
+    if let Some(s) = std::env::var_os("SOURCE_DATE_EPOCH") {
+        if let Ok(v) = s.to_string_lossy().trim().parse::<i64>() {
+            return v;
+        }
+    }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl Engine {
+    /// Scans a general text with expansion (pdfTeX's `scan_pdf_ext_toks`)
+    /// and returns it as TeX would print it (`tokens_to_string`).
+    pub fn scan_pdf_ext_string(&mut self) -> Vec<u8> {
+        let save_ss = self.scanner_status;
+        let save_wi = self.warning_index;
+        let (t, _) = self.scan_toks(false, true);
+        self.warning_index = save_wi;
+        self.scanner_status = save_ss;
+        self.tokens_to_string(&t)
+    }
+
+    /// e-TeX's `pseudo_start`: \scantokens.
+    pub fn pseudo_start(&mut self) {
+        let t = self.scan_general_text();
+        let s = self.tokens_to_string(&t);
+        let nl = self.eq.int[int::NEW_LINE_CHAR];
+        let mut lines = std::collections::VecDeque::new();
+        let mut l = 0;
+        while l < s.len() {
+            let m = l;
+            while l < s.len() && s[l] as i32 != nl {
+                l += 1;
+            }
+            let mut line = s[m..l].to_vec();
+            while line.last() == Some(&b' ') {
+                line.pop();
+            }
+            lines.push_back(line);
+            if l < s.len() {
+                l += 1;
+            }
+        }
+        let traced = self.eq.int[int::TRACING_SCAN_TOKENS] > 0;
+        if traced {
+            if self.term_offset > crate::engine::MAX_PRINT_LINE - 3 {
+                self.print_ln();
+            } else if self.term_offset > 0 || self.file_offset > 0 {
+                self.print_char(b' ');
+            }
+            self.print("( ");
+            self.open_parens += 1;
+        }
+        let f = crate::input::FileLevel {
+            name: String::new(),
+            data: std::rc::Rc::from(&b""[..]),
+            next: 0,
+            buf: Vec::new(),
+            loc: 0,
+            state: crate::input::MID_LINE,
+            line: 0,
+            terminal: false,
+            source: 0,
+            read: None,
+            pseudo: Some(lines),
+            traced,
+            eof_seen: false,
+        };
+        self.input.push(crate::input::InputLevel::File(f));
+    }
+
+    pub fn tokens_to_string(&mut self, t: &[Token]) -> Vec<u8> {
+        self.capture(|e| e.show_token_list(t, usize::MAX / 2))
+    }
+
+    fn find_file_bytes(&self, name: &[u8]) -> Option<std::path::PathBuf> {
+        let n = String::from_utf8_lossy(name).into_owned();
+        self.finder.find(&n, "", "")
+    }
+
+    pub(crate) fn conv_toks_etex(&mut self, c: u32) {
+        let out: Vec<u8> = match c {
+            ETEX_REVISION_CODE => ETEX_REVISION.as_bytes().to_vec(),
+            EXPANDED_CODE => {
+                let save_ss = self.scanner_status;
+                let save_wi = self.warning_index;
+                let (t, _) = self.scan_toks(false, true);
+                self.warning_index = save_wi;
+                self.scanner_status = save_ss;
+                self.ins_list(&t);
+                return;
+            }
+            PDFTEX_REVISION_CODE => PDFTEX_REVISION.as_bytes().to_vec(),
+            PDFTEX_BANNER_CODE => format!("This is InstanTeX, Version {}", env!("CARGO_PKG_VERSION")).into_bytes(),
+            PDF_FONT_NAME_CODE | PDF_FONT_OBJNUM_CODE | PDF_FONT_SIZE_CODE => {
+                self.scan_font_ident();
+                let f = self.cur_val as usize;
+                if c == PDF_FONT_SIZE_CODE {
+                    self.capture(|e| {
+                        e.print_scaled(e.fonts[f].size);
+                        e.print("pt");
+                    })
+                } else {
+                    // object numbers are assigned when the PDF is written
+                    f.to_string().into_bytes()
+                }
+            }
+            PDF_PAGE_REF_CODE | PDF_XFORM_NAME_CODE => {
+                self.scan_int();
+                b"0".to_vec()
+            }
+            LEFT_MARGIN_KERN_CODE | RIGHT_MARGIN_KERN_CODE => {
+                self.scan_register_num();
+                // no character protrusion yet, so there are no margin kerns
+                b"0pt".to_vec()
+            }
+            PDF_ESCAPE_STRING_CODE => {
+                let s = self.scan_pdf_ext_string();
+                let mut o = Vec::new();
+                for ch in s {
+                    if !(b'!'..=b'~').contains(&ch) {
+                        o.extend_from_slice(format!("\\{:03o}", ch).as_bytes());
+                    } else {
+                        if matches!(ch, b'(' | b')' | b'\\') {
+                            o.push(b'\\');
+                        }
+                        o.push(ch);
+                    }
+                }
+                o
+            }
+            PDF_ESCAPE_NAME_CODE => {
+                let s = self.scan_pdf_ext_string();
+                let mut o = Vec::new();
+                for ch in s {
+                    if ch == 0 {
+                        continue;
+                    }
+                    if !(b'!'..=b'~').contains(&ch) || b"#%()/<>[]{}".contains(&ch) {
+                        o.extend_from_slice(format!("#{:02X}", ch).as_bytes());
+                    } else {
+                        o.push(ch);
+                    }
+                }
+                o
+            }
+            PDF_ESCAPE_HEX_CODE => {
+                let s = self.scan_pdf_ext_string();
+                s.iter().flat_map(|b| format!("{:02X}", b).into_bytes()).collect()
+            }
+            PDF_UNESCAPE_HEX_CODE => {
+                let s = self.scan_pdf_ext_string();
+                let mut o = Vec::new();
+                let mut hi: Option<u8> = None;
+                for ch in s {
+                    let d = match ch {
+                        b'0'..=b'9' => ch - b'0',
+                        b'A'..=b'F' => ch - b'A' + 10,
+                        b'a'..=b'f' => ch - b'a' + 10,
+                        _ => continue,
+                    };
+                    match hi.take() {
+                        None => hi = Some(d),
+                        Some(h) => o.push(h * 16 + d),
+                    }
+                }
+                if let Some(h) = hi {
+                    o.push(h * 16);
+                }
+                let toks: Vec<Token> = o.iter().map(|&c| if c == b' ' { crate::token::SPACE_TOKEN } else { Token::Char(OTHER_CHAR, c as u32) }).collect();
+                self.ins_list(&toks);
+                return;
+            }
+            PDF_CREATION_DATE_CODE => pdf_date(now_epoch()).into_bytes(),
+            PDF_FILE_MOD_DATE_CODE => {
+                let s = self.scan_pdf_ext_string();
+                match self.find_file_bytes(&s).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()) {
+                    Some(t) => {
+                        let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                        pdf_date(secs).into_bytes()
+                    }
+                    None => Vec::new(),
+                }
+            }
+            PDF_FILE_SIZE_CODE => {
+                let s = self.scan_pdf_ext_string();
+                match self.find_file_bytes(&s).and_then(|p| std::fs::metadata(p).ok()) {
+                    Some(m) => m.len().to_string().into_bytes(),
+                    None => Vec::new(),
+                }
+            }
+            PDF_MDFIVE_SUM_CODE => {
+                let file = self.scan_keyword("file");
+                let s = self.scan_pdf_ext_string();
+                let data = if file {
+                    match self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok()) {
+                        Some(d) => Some(d),
+                        None => None,
+                    }
+                } else {
+                    Some(s)
+                };
+                match data {
+                    Some(d) => crate::random::md5(&d).iter().flat_map(|b| format!("{:02X}", b).into_bytes()).collect(),
+                    None => Vec::new(),
+                }
+            }
+            PDF_FILE_DUMP_CODE => {
+                let mut off = 0;
+                if self.scan_keyword("offset") {
+                    self.scan_int();
+                    if self.cur_val < 0 {
+                        self.print_err("Bad file offset");
+                        self.help(&["A file offset must be between 0 and 2^{31}-1,", "I changed this one to zero."]);
+                        self.int_error(self.cur_val);
+                        self.cur_val = 0;
+                    }
+                    off = self.cur_val as usize;
+                }
+                let mut len = 0;
+                if self.scan_keyword("length") {
+                    self.scan_int();
+                    if self.cur_val < 0 {
+                        self.print_err("Bad dump length");
+                        self.help(&["A dump length must be between 0 and 2^{31}-1,", "I changed this one to zero."]);
+                        self.int_error(self.cur_val);
+                        self.cur_val = 0;
+                    }
+                    len = self.cur_val as usize;
+                }
+                let s = self.scan_pdf_ext_string();
+                match self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok()) {
+                    Some(d) if off < d.len() => d[off..(off + len).min(d.len())].iter().flat_map(|b| format!("{:02X}", b).into_bytes()).collect(),
+                    _ => Vec::new(),
+                }
+            }
+            PDF_MATCH_CODE => {
+                self.scan_keyword("icase");
+                if self.scan_keyword("subcount") {
+                    self.scan_int();
+                }
+                self.scan_pdf_ext_string();
+                self.scan_pdf_ext_string();
+                // regular expressions are not supported yet
+                b"-1".to_vec()
+            }
+            PDF_LAST_MATCH_CODE => {
+                self.scan_int();
+                if self.cur_val < 0 {
+                    self.print_err("Bad match number");
+                    self.help(&["Since I expected zero or a positive number,", "I changed this one to zero."]);
+                    self.int_error(self.cur_val);
+                }
+                b"-1->".to_vec()
+            }
+            PDF_STRCMP_CODE => {
+                let save_cs = self.cur_cs;
+                let a = self.scan_pdf_ext_string();
+                self.cur_cs = save_cs;
+                let b = self.scan_pdf_ext_string();
+                let r = match a.cmp(&b) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                r.to_string().into_bytes()
+            }
+            PDF_COLORSTACK_INIT_CODE => {
+                let page = self.scan_keyword("page");
+                let mode = if self.scan_keyword("direct") {
+                    crate::node::DIRECT_ALWAYS
+                } else if self.scan_keyword("page") {
+                    crate::node::DIRECT_PAGE
+                } else {
+                    crate::node::SET_ORIGIN
+                };
+                let s = self.scan_pdf_ext_string();
+                let mut n = self.new_color_stack(page, mode, s);
+                if n < 0 {
+                    self.print_err("Too many color stacks");
+                    self.help(&["The number of color stacks is limited to 32768.", "I'll use the default color stack 0 here."]);
+                    self.error();
+                    n = 0;
+                }
+                n.to_string().into_bytes()
+            }
+            UNIFORM_DEVIATE_CODE => {
+                self.scan_int();
+                self.randoms.unif_rand(self.cur_val).to_string().into_bytes()
+            }
+            NORMAL_DEVIATE_CODE => self.randoms.norm_rand().to_string().into_bytes(),
+            PDF_INSERT_HT_CODE => {
+                self.scan_register_num();
+                let h = self.page_ins_height(self.cur_val as u16);
+                self.capture(|e| {
+                    e.print_scaled(h);
+                    e.print("pt");
+                })
+            }
+            PDF_XIMAGE_BBOX_CODE => {
+                self.scan_int();
+                self.scan_int();
+                b"0pt".to_vec()
+            }
+            _ => Vec::new(),
+        };
+        let toks = Engine::str_toks(&out);
+        self.ins_list(&toks);
+    }
+}
+
+impl Engine {
+    /// The height of insertion class `n` on the current page (\pdfinsertht).
+    fn page_ins_height(&self, n: u16) -> crate::arith::Scaled {
+        self.page.ins.iter().find(|r| r.n == n).map(|r| r.height).unwrap_or(0)
+    }
+}
+

@@ -95,6 +95,10 @@ impl Engine {
             if !self.dispatch(am, cmd) {
                 return;
             }
+            if self.reswitch {
+                self.reswitch = false;
+                fetch = false;
+            }
         }
     }
 
@@ -108,6 +112,19 @@ impl Engine {
             RELAX => {}
             SPACER if v || m => {}
             NO_BOUNDARY if m => {}
+            IGNORE_SPACES if self.cur_chr == 1 => {
+                // the internal form of \pdfprimitive
+                let save = self.scanner_status;
+                self.scanner_status = crate::input::NORMAL;
+                self.get_next();
+                self.scanner_status = save;
+                if let Some(p) = self.prim_copy(self.cur_cs) {
+                    self.set_cmd_from_cs(p);
+                    self.cur_cs = p;
+                    self.cur_tok = Token::Cs(p);
+                    self.reswitch = true;
+                }
+            }
             IGNORE_SPACES => {
                 loop {
                     self.get_x_token();
@@ -989,6 +1006,9 @@ impl Engine {
         if self.eq.par_shape.is_some() {
             self.eq_define(Slot::ParShape, Value::Shape(None), false);
         }
+        if self.eq.etex_pens[crate::eqtb::INTER_LINE_PENALTIES].is_some() {
+            self.eq_define(Slot::EtexPen(crate::eqtb::INTER_LINE_PENALTIES as u8), Value::Pens(None), false);
+        }
     }
 
     pub fn new_graf(&mut self, indented: bool) {
@@ -1017,7 +1037,7 @@ impl Engine {
     }
 
     fn indent_in_hmode(&mut self) {
-        if self.cur_chr > 0 {
+        if self.cur_chr == 1 {
             let w = self.eq.dimen[dimen::PAR_INDENT];
             let p = Node::HList(Box::new(BoxNode { width: w, ..BoxNode::default() }));
             if self.mode().abs() == HMODE {
@@ -1052,7 +1072,7 @@ impl Engine {
             if self.cur_list.list.is_empty() {
                 self.pop_nest();
             } else {
-                self.line_break(self.eq.int[int::WIDOW_PENALTY]);
+                self.line_break(false);
             }
             self.normal_paragraph();
             self.error_count = 0;
@@ -1089,8 +1109,14 @@ impl Engine {
     }
 
     fn make_mark(&mut self) {
+        let class = if self.cur_chr == 0 {
+            0
+        } else {
+            self.scan_register_num();
+            self.cur_val as u16
+        };
         let (t, _) = self.scan_toks(false, true);
-        self.tail_append(Node::Mark { toks: t.into() });
+        self.tail_append(Node::Mark { class, toks: t.into() });
     }
 
     fn append_penalty(&mut self) {
@@ -1123,6 +1149,12 @@ impl Engine {
 
     fn unpackage(&mut self) {
         let c = self.cur_chr;
+        if c > COPY_CODE {
+            // e-TeX's \pagediscards and \splitdiscards
+            let l = std::mem::take(if c == LAST_BOX_CODE { &mut self.page_disc } else { &mut self.split_disc });
+            self.cur_list.list.extend(l);
+            return;
+        }
         self.scan_register_num();
         let n = self.cur_val as usize;
         let am = self.mode().abs();
@@ -1401,10 +1433,10 @@ impl Engine {
                         *c = v as u32;
                     }
                 }
-                Token::Cs(p) if *p < SINGLE_BASE => {
-                    let v = self.eq.codes[b][*p as usize];
+                Token::Cs(p) if *p >= ACTIVE_BASE && *p < SINGLE_BASE => {
+                    let v = self.eq.codes[b][(*p - ACTIVE_BASE) as usize];
                     if v != 0 {
-                        *p = v as u32;
+                        *p = v as u32 + ACTIVE_BASE;
                     }
                 }
                 _ => {}
@@ -1567,8 +1599,13 @@ impl Engine {
                 self.tail_append(Node::Whatsit(Whatsit::Close { stream: s }));
             }
             SPECIAL_NODE => {
-                let (t, _) = self.scan_toks(false, true);
-                self.tail_append(Node::Whatsit(Whatsit::Special { toks: t.into() }));
+                if self.etex && self.scan_keyword("shipout") {
+                    let (t, _) = self.scan_toks(false, false);
+                    self.tail_append(Node::Whatsit(Whatsit::LateSpecial { toks: t.into() }));
+                } else {
+                    let (t, _) = self.scan_toks(false, true);
+                    self.tail_append(Node::Whatsit(Whatsit::Special { toks: t.into() }));
+                }
             }
             IMMEDIATE_CODE => {
                 self.get_x_token();
@@ -1584,7 +1621,7 @@ impl Engine {
                     self.back_input();
                 }
             }
-            _ => {
+            SET_LANGUAGE_CODE => {
                 if self.mode().abs() != HMODE {
                     self.report_illegal_case();
                 } else {
@@ -1596,6 +1633,7 @@ impl Engine {
                     self.tail_append(Node::Whatsit(Whatsit::Language { lang: l, lhm, rhm }));
                 }
             }
+            c => self.do_pdf_extension(c),
         }
     }
 
@@ -1617,10 +1655,24 @@ impl Engine {
             Whatsit::Open { stream, name } => {
                 let j = *stream as usize;
                 self.close_write(j);
+                if j >= 16 {
+                    return;
+                }
                 let mut n = name.clone();
                 if !n.contains(&b'.') {
                     n.extend_from_slice(b".tex");
                 }
+                // TeX Live's log_openout
+                let old = self.selector;
+                self.selector = if self.eq.int[int::TRACING_ONLINE] <= 0 { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
+                self.print_nl("\\openout");
+                self.print_int(j as i64);
+                self.print(" = `");
+                self.print_bytes(&n);
+                self.print("'.");
+                self.print_nl("");
+                self.print_ln();
+                self.selector = old;
                 self.write_open[j] = true;
                 self.write_names[j] = n;
                 self.write_files[j].clear();
@@ -1648,6 +1700,24 @@ impl Engine {
 
     /// TeX's `write_out` (§1370).
     pub fn write_out(&mut self, stream: i32, toks: &TokList) {
+        let q = self.expand_write_toks(toks);
+        let old = self.selector;
+        let j = stream as usize;
+        if j < 16 && self.write_open[j] {
+            self.selector = j as u8;
+        } else {
+            if j == 17 && self.selector == crate::engine::TERM_AND_LOG {
+                self.selector = crate::engine::LOG_ONLY;
+            }
+            self.print_nl("");
+        }
+        self.token_show(&q);
+        self.print_ln();
+        self.selector = old;
+    }
+
+    /// §1371: expands the token list of a \write (or a late \pdfliteral).
+    pub fn expand_write_toks(&mut self, toks: &TokList) -> Vec<Token> {
         self.ins_list(&[Token::Char(RIGHT_BRACE, b'}' as u32), Token::Cs(END_WRITE)]);
         self.begin_token_list(toks.clone(), WRITE_TEXT);
         self.ins_list(&[Token::Char(LEFT_BRACE, b'{' as u32)]);
@@ -1669,19 +1739,7 @@ impl Engine {
         }
         self.cur_list.mode = old_mode;
         self.end_token_list();
-        let old = self.selector;
-        let j = stream as usize;
-        if j < 16 && self.write_open[j] {
-            self.selector = j as u8;
-        } else {
-            if j == 17 && self.selector == crate::engine::TERM_AND_LOG {
-                self.selector = crate::engine::LOG_ONLY;
-            }
-            self.print_nl("");
-        }
-        self.token_show(&q);
-        self.print_ln();
-        self.selector = old;
+        q
     }
 }
 

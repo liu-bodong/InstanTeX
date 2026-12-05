@@ -4,6 +4,7 @@
 use crate::arith::*;
 use crate::engine::Engine;
 use crate::eqtb::{dimen, glue, int};
+use std::rc::Rc;
 use crate::maincontrol::EXACTLY;
 use crate::node::*;
 use crate::tfm::{Font, KERN_FLAG, LIG_TAG, NON_ADDRESS, NON_CHAR, STOP_FLAG};
@@ -106,7 +107,7 @@ impl Engine {
     }
 
     /// TeX's `line_break` (§815). The current list is the horizontal list of the paragraph.
-    pub fn line_break(&mut self, final_widow_penalty: i32) {
+    pub fn line_break(&mut self, d: bool) {
         self.pack_begin_line = self.cur_list.mode_line;
         // §816
         let mut list = std::mem::take(&mut self.cur_list.list);
@@ -272,6 +273,9 @@ impl Engine {
                             lb.l_hyf = *lhm as usize;
                             lb.r_hyf = *rhm as usize;
                         }
+                        if let Some((ww, _, _)) = w.ref_dims() {
+                            lb.active_width[1] += ww;
+                        }
                     }
                     Node::Glue { glue: g, .. } => {
                         let mut g = *g;
@@ -412,7 +416,7 @@ impl Engine {
             q = lb.passive[k].prev_break;
         }
         breaks.reverse();
-        self.post_line_break(&lb, list, &breaks, best.1, final_widow_penalty, ls, rs);
+        self.post_line_break(&lb, list, &breaks, best.1, d, ls, rs);
         self.pack_begin_line = 0;
     }
 
@@ -813,7 +817,7 @@ impl Engine {
 
     /// TeX's `post_line_break` (§877).
     #[allow(clippy::too_many_arguments)]
-    fn post_line_break(&mut self, lb: &Lb, mut list: Vec<Node>, breaks: &[usize], best_line: i32, final_widow_penalty: i32, ls: Glue, rs: Glue) {
+    fn post_line_break(&mut self, lb: &Lb, mut list: Vec<Node>, breaks: &[usize], best_line: i32, d: bool, ls: Glue, rs: Glue) {
         let prev_graf = self.cur_list.prev_graf;
         let mut cur_line = prev_graf + 1;
         let mut pos = 0usize;
@@ -901,12 +905,25 @@ impl Engine {
             self.cur_list.list.extend(adj);
             // §890
             if cur_line + 1 != best_line {
-                let mut pen = self.eq.int[int::INTER_LINE_PENALTY];
-                if cur_line == prev_graf + 1 {
-                    pen += self.eq.int[int::CLUB_PENALTY];
+                // e-TeX's penalty arrays take the place of the single values.
+                let pick = |a: &Option<Rc<Vec<i32>>>, r: i32| -> Option<i32> {
+                    a.as_ref().map(|q| {
+                        let r = r.min(q[0]);
+                        q[r.max(0) as usize]
+                    })
+                };
+                let pens = &self.eq.etex_pens;
+                let mut pen = pick(&pens[crate::eqtb::INTER_LINE_PENALTIES], cur_line).unwrap_or(self.eq.int[int::INTER_LINE_PENALTY]);
+                match pick(&pens[crate::eqtb::CLUB_PENALTIES], cur_line - prev_graf) {
+                    Some(p) => pen += p,
+                    None if cur_line == prev_graf + 1 => pen += self.eq.int[int::CLUB_PENALTY],
+                    None => {}
                 }
-                if cur_line + 2 == best_line {
-                    pen += final_widow_penalty;
+                let wq = if d { crate::eqtb::DISPLAY_WIDOW_PENALTIES } else { crate::eqtb::WIDOW_PENALTIES };
+                match pick(&pens[wq], best_line - cur_line - 1) {
+                    Some(p) => pen += p,
+                    None if cur_line + 2 == best_line => pen += self.eq.int[if d { int::DISPLAY_WIDOW_PENALTY } else { int::WIDOW_PENALTY }],
+                    None => {}
                 }
                 if disc_break {
                     pen += self.eq.int[int::BROKEN_PENALTY];
