@@ -1,0 +1,28 @@
+% Math error recovery and mode interactions.
+\showboxdepth=10000 \showboxbreadth=10000 \tracingonline=1
+\setbox0=\hbox{x^2}\showbox0
+\setbox0=\hbox{$x^1^2_3_4$}\showbox0
+\setbox0=\hbox{$a\right)$}\showbox0
+\setbox0=\hbox{$a\over b\over c$}\showbox0
+\setbox0=\hbox{$\it x_{\it y}$}\showbox0
+\setbox0=\hbox{$\limits x\left a\right)$}\showbox0
+\setbox0=\hbox{$\accent"7F x\eqno$}\showbox0
+\setbox0=\hbox{$a\par b$}\showbox0
+\setbox0=\hbox{$a\above 2pt b\showlists$}
+\setbox0=\hbox{$\left(\matrix{1\cr}\over 2\right.$}\showbox0
+\setbox0=\hbox{$\mathsurround=3pt x\vcenter to 10pt{\hrule}\mathchar"8041$}\showbox0
+{\catcode`\~=13 \def~{T}\mathcode`\B="8000 \let B=~ \setbox0=\hbox{$B~\delimiter"4162362 $}\showbox0}
+\setbox0=\hbox{$\scriptscriptstyle a\nonscript\mskip 5mu b\mathpunct{,}c$}\showbox0
+\setbox0=\hbox{\textfont2=\nullfont $x$}\showbox0
+\setbox0=\hbox{\textfont3=\nullfont $x$}\showbox0
+\setbox0=\vbox{\hsize=60pt \noindent $a+b+c+d+e+f+g+h=i+j+k+l+m+n+o+p$}\showbox0
+\hsize=100pt
+Text $$a+b$ c
+$$x\halign{#\cr a\cr}$$
+$$\halign{#\cr a\cr}x$$
+\noindent$$\displaylimits y\leqno 3$$
+\setbox0=\hbox{$\mathop{\rm lim}\limits_{x\to0} \mathop{\sum}\nolimits_a^b$}\showbox0
+\setbox0=\hbox{$x\,y\>z\;w\!v\mathinner{a}\mathopen(b\mathclose)$}\showbox0
+\setbox0=\hbox{$\root 3 \of {x}\phantom{y}\smash{z}\mathstrut$}\showbox0
+\showlists
+\bye

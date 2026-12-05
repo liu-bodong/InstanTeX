@@ -154,6 +154,7 @@ impl Engine {
                             let l = self.eq.lc(c);
                             if l == 0 {
                                 self.print_err("Nonletter");
+                                self.help(&[r#"(See Appendix H.)"#]);
                                 self.error();
                             }
                             l as u16
@@ -189,6 +190,7 @@ impl Engine {
                 }
                 _ => {
                     self.print_err("Bad ");
+                    self.help(&[r#"(See Appendix H.)"#]);
                     self.print_esc("patterns");
                     self.error();
                 }
@@ -230,6 +232,7 @@ impl Engine {
                         let l = self.eq.lc(self.cur_chr);
                         if l == 0 {
                             self.print_err("Not a letter");
+                            self.help(&[r#"Letters in \hyphenation words must have \lccode>0."#, r#"Proceed; I'll ignore the character I just read."#]);
                             self.error();
                         } else if word.len() < 63 {
                             word.push(l as u16);
@@ -248,6 +251,7 @@ impl Engine {
                 }
                 _ => {
                     self.print_err("Improper ");
+                    self.help(&[r#"Hyphenation exceptions must contain only letters"#, r#"and hyphens. But continue; I'll forgive and forget."#]);
                     self.print_esc("hyphenation");
                     self.print(" will be flushed");
                     self.error();

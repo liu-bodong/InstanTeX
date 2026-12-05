@@ -205,6 +205,7 @@ impl Engine {
                             g.shrink_order = NORMAL;
                             let w = g.width;
                             self.print_err("Infinite glue shrinkage found in box being split");
+                            self.help(&[r#"The box you are \vsplitting contains some infinitely"#, r#"shrinkable glue, e.g., `\vss' or `\vskip 0pt minus 1fil'."#, r#"Such glue doesn't belong there; but you can safely proceed,"#, r#"since the offensive shrinkability has been made finite."#]);
                             self.error();
                             w
                         } else {
@@ -236,6 +237,7 @@ impl Engine {
             other => {
                 self.eq.boxes[n] = Some(Box::new(other));
                 self.print_err("");
+                self.help(&[r#"The box you are trying to split is an \hbox."#, r#"I can't split such a box, so I'll leave it alone."#]);
                 self.print_esc("vsplit");
                 self.print(" needs a ");
                 self.print_esc("vbox");
@@ -356,6 +358,7 @@ impl Engine {
     fn ensure_vbox(&mut self, n: usize) {
         if matches!(self.eq.boxes[n].as_deref(), Some(Node::HList(_))) {
             self.print_err("Insertions can only be added to a vbox");
+            self.help(&["Tut tut: You're trying to \\insert into a", "\\box register that now contains an \\hbox.", "Proceed, and I'll discard its present contents."]);
             self.box_error(n);
         }
     }
@@ -532,6 +535,7 @@ impl Engine {
                             if g.shrink_order != NORMAL && g.shrink != 0 {
                                 g.shrink_order = NORMAL;
                                 self.print_err("Infinite glue shrinkage found on current page");
+                                self.help(&[r#"The page about to be output contains some infinitely"#, r#"shrinkable glue, e.g., `\vss' or `\vskip 0pt minus 1fil'."#, r#"Such glue doesn't belong there; but you can safely proceed,"#, r#"since the offensive shrinkability has been made finite."#]);
                                 self.error();
                             }
                             w
@@ -583,6 +587,7 @@ impl Engine {
                 self.page.so_far[6] += q.shrink;
                 if q.shrink_order != NORMAL && q.shrink != 0 {
                     self.print_err("Infinite glue shrinkage inserted from ");
+                    self.help(&[r#"The correction glue for page breaking with insertions"#, r#"must have finite shrinkability. But you may proceed,"#, r#"since the offensive shrinkability has been made finite."#]);
                     self.print_esc("skip");
                     self.print_int(nn as i64);
                     self.error();
@@ -796,6 +801,7 @@ impl Engine {
         if let Some(out) = self.eq.toks[toks::OUTPUT_ROUTINE].clone() {
             if self.dead_cycles >= self.eq.int[int::MAX_DEAD_CYCLES] {
                 self.print_err("Output loop---");
+                self.help(&[r#"I've concluded that your \output is awry; it never does a"#, r#"\shipout, so I'm shipping \box255 out myself. Next time"#, r#"increase \maxdeadcycles if you want me to be more patient!"#]);
                 self.print_int(self.dead_cycles as i64);
                 self.print(" consecutive dead cycles");
                 self.error();
@@ -835,6 +841,7 @@ impl Engine {
         };
         if !ok {
             self.print_err("Unbalanced output routine");
+            self.help(&[r#"Your sneaky output routine has problematic {'s and/or }'s."#, r#"I can't handle that very well; good luck."#]);
             self.error();
             loop {
                 let done = match self.input.last() {
@@ -910,6 +917,7 @@ impl Engine {
         let ho = self.eq.dimen[dimen::H_OFFSET];
         if h > MAX_DIMEN || d > MAX_DIMEN || h + d + vo > MAX_DIMEN || w + ho > MAX_DIMEN {
             self.print_err("Huge page cannot be shipped out");
+            self.help(&[r#"The page just created is more than 18 feet tall or"#, r#"more than 18 feet wide, so I suspect something went wrong."#]);
             self.error();
             if self.eq.int[int::TRACING_OUTPUT] <= 0 {
                 let old = self.begin_diagnostic();

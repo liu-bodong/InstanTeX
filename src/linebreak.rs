@@ -96,6 +96,7 @@ impl Engine {
                 self.end_diagnostic(true, lb.diag_old);
             }
             self.print_err("Infinite glue shrinkage found in a paragraph");
+            self.help(&[r#"The paragraph just ended includes some glue that has"#, r#"infinite shrinkability, e.g., `\hskip 0pt minus 1fil'."#, r#"Such glue doesn't belong there---it allows a paragraph"#, r#"of any length to fit on one line. But it's safe to proceed,"#, r#"since the offensive shrinkability has been made finite."#]);
             self.error();
             if lb.tracing {
                 lb.diag_old = self.begin_diagnostic();
@@ -338,7 +339,7 @@ impl Engine {
                         self.try_break(&mut lb, &list, cur_p, pi, false);
                     }
                     Node::Mark { .. } | Node::Ins { .. } | Node::Adjust { .. } => {}
-                    Node::Char { .. } => unreachable!(),
+                    _ => self.confusion("paragraph"),
                 }
                 prev_p = cur_p;
                 cur_p += 1;

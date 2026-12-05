@@ -1,0 +1,17 @@
+% Page builder, output routine and box errors.
+\tracingonline=1 \showboxdepth=3 \showboxbreadth=5
+\setbox1=\hbox{x} \setbox2=\vsplit1 to 5pt
+\vbox{\vskip 0pt minus 1fil} \penalty-10000
+\setbox3=\vbox{a\vskip 0pt minus 1fil b} \setbox4=\vsplit3 to 1pt
+\skip100=0pt minus 1fil \count100=1000 \dimen100=100pt \insert100{x}
+\setbox5=\hbox to 5pt{\hskip 0pt minus 1fil xxxxxx} \par
+\noindent\hskip 0pt minus 1fil a\par
+\begingroup\output={\global\setbox9=\box255 }x\penalty-10000 \endgroup
+{\output={}\hbox{}\penalty-10000 \hbox{}\penalty-10000 \maxdeadcycles=1 \hbox{}\penalty-10000}
+\output={\setbox0\box255 \deadcycles=0 }
+\hbox{}\penalty-10000
+\output={\shipout\box255 }
+\write-1{\a}
+\vsize=20000pt \hbox{}\vskip 19000pt\hbox{}\penalty-10000
+\showlists
+\end

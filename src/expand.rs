@@ -64,6 +64,7 @@ impl Engine {
                             self.insert_relax();
                         } else {
                             self.print_err("Extra ");
+                            self.help(&[r#"I'm ignoring this; it doesn't match any \if."#]);
                             self.print_cmd_chr(FI_OR_ELSE, self.cur_chr);
                             self.error();
                         }
@@ -133,6 +134,7 @@ impl Engine {
         }
         if self.cur_cmd != END_CS_NAME {
             self.print_err("Missing ");
+            self.help(&[r#"The control sequence marked <to be read again> should"#, r#"not appear between \csname and \endcsname."#]);
             self.print_esc("endcsname");
             self.print(" inserted");
             self.back_input();
@@ -266,6 +268,12 @@ impl Engine {
     // Macro calls (§389–§401)
 
     pub fn macro_call(&mut self) {
+        let saved_buf = std::mem::take(&mut self.scan_buf);
+        self.macro_call_inner();
+        self.scan_buf = saved_buf;
+    }
+
+    fn macro_call_inner(&mut self) {
         let save_scanner_status = self.scanner_status;
         let save_warning_index = self.warning_index;
         self.warning_index = self.cur_cs;
@@ -288,7 +296,7 @@ impl Engine {
             let par_token = Token::Cs(self.par_cs);
             let mut match_chr: u32 = 0;
             loop {
-                let mut cur: Vec<Token> = Vec::new();
+                self.scan_buf.clear();
                 let mut s: Option<usize>;
                 let mut m: usize = 0;
                 let mut rbrace_ptr: usize = 0;
@@ -323,6 +331,7 @@ impl Engine {
                         match s {
                             None => {
                                 self.print_err("Use of ");
+                                self.help(&[r#"If you say, e.g., `\def\a1{...}', then you must always"#, r#"put `1' after `\a', since control sequence names are"#, r#"made up of letters only. The macro here has not been"#, r#"followed by the required stuff, so I'm ignoring it."#]);
                                 self.sprint_cs(self.warning_index);
                                 self.print(" doesn't match its definition");
                                 self.error();
@@ -333,7 +342,7 @@ impl Engine {
                             Some(s0) => {
                                 let mut t = s0;
                                 loop {
-                                    cur.push(toks[t]);
+                                    self.scan_buf.push(toks[t]);
                                     m += 1;
                                     let mut u = t + 1;
                                     let mut v = s0;
@@ -371,7 +380,7 @@ impl Engine {
                             // §399: contribute an entire group
                             unbalance = 1;
                             loop {
-                                cur.push(self.cur_tok);
+                                self.scan_buf.push(self.cur_tok);
                                 self.get_token();
                                 if self.stop_requested {
                                     return;
@@ -393,12 +402,13 @@ impl Engine {
                                     }
                                 }
                             }
-                            rbrace_ptr = cur.len();
-                            cur.push(self.cur_tok);
+                            rbrace_ptr = self.scan_buf.len();
+                            self.scan_buf.push(self.cur_tok);
                         } else {
                             // §395: extra right brace
                             self.back_input();
                             self.print_err("Argument of ");
+                            self.help(&[r#"I've run across a `}' that doesn't seem to match anything."#, r#"For example, `\def\a#1{...}' and `\a}' would produce"#, r#"this error. If you simply proceed now, the `\par' that"#, r#"I've just inserted will cause me to report a runaway"#, r#"argument that might be the root of the problem. But if"#, r#"your `}' was spurious, just type `2' and it will go away."#]);
                             self.sprint_cs(self.warning_index);
                             self.print(" has an extra }");
                             self.align_state += 1;
@@ -413,7 +423,7 @@ impl Engine {
                         if self.cur_tok == SPACE_TOKEN && matches!(toks[r], Token::Char(MATCH, _) | Token::Char(END_MATCH, 0)) {
                             continue 'cont;
                         }
-                        cur.push(self.cur_tok);
+                        self.scan_buf.push(self.cur_tok);
                     }
                     m += 1;
                     if !matches!(toks[r], Token::Char(MATCH, _) | Token::Char(END_MATCH, 0)) {
@@ -424,6 +434,7 @@ impl Engine {
                 // found:
                 if s.is_some() {
                     // §400: tidy up the parameter
+                    let cur = std::mem::take(&mut self.scan_buf);
                     let list: Vec<Token> = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
                         cur[1..cur.len() - 1].to_vec()
                     } else {
@@ -473,6 +484,7 @@ impl Engine {
         if self.long_state == CALL {
             self.runaway();
             self.print_err("Paragraph ended before ");
+            self.help(&[r#"I suspect you've forgotten a `}', causing me to apply this"#, r#"control sequence to too much text. How can we recover?"#, r#"My plan is to forget the whole thing and hope for the best."#]);
             self.sprint_cs(self.warning_index);
             self.print(" was complete");
             self.back_input();

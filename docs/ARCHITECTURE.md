@@ -57,7 +57,8 @@ unchanged) that is fast enough to recompile on every keystroke.
 
 Support modules: scaled arithmetic exactly as in TeX (`src/arith.rs`), TFM
 font metrics (`src/tfm.rs`), node lists and box packing (`src/node.rs`,
-`src/pack.rs`), the equivalents table with TeX's save stack (`src/eqtb.rs`),
+`src/pack.rs`), math lists and their conversion to boxes (`src/math.rs`, TeX's
+appendix G), alignments (`src/align.rs`), the equivalents table with TeX's save stack (`src/eqtb.rs`),
 and file lookup through the TeX Live `ls-R` databases (`src/files.rs`).
 
 ## Data structures
@@ -66,16 +67,24 @@ and file lookup through the TeX Live `ls-R` databases (`src/files.rs`).
   control-sequence id. Control-sequence names are interned once.
 - **Node lists** are `Vec<Node>`. A box owns its list. TeX's linked-list
   manipulations (ligature reconstitution, line breaking) are done on indices.
+- **Math noads** are node variants too (`Node::Noad`, `Node::Fraction`,
+  `Node::Style`, `Node::Choice`), each with its fields (nucleus, superscript,
+  subscript) as an enum: empty, a math character, a box or a sub-mlist.
+  `mlist_to_hlist` makes TeX's two passes over the list by index, storing each
+  noad's translation beside it until the second pass assembles the hlist.
+- **Alignments** keep the preamble records, the unset rows and TeX's
+  `align_state` bookkeeping in an `AlignState` per nesting level; unset boxes
+  are a `Node::Unset` variant until `fin_align` sets the column widths.
 - **Equivalents** (meanings, registers, parameters, codes) are typed arrays
   with a level per entry; grouping uses TeX's save stack, so `\global`,
   `\aftergroup` and the restore order behave exactly as in TeX.
 
 ## Roadmap
 
-1. **Plain TeX to PDF** (this milestone): load the real `plain.tex`, typeset
+1. **Plain TeX to PDF** (done): load the real `plain.tex`, typeset
    text with Computer Modern, hyphenation, line and page breaking, the plain
    output routine, and write a PDF.
-2. **Math and alignments**: math lists to hlists (TeX's appendix G),
+2. **Math and alignments** (done): math lists to hlists (TeX's appendix G),
    `\halign`/`\valign`.
 3. **e-TeX and pdfTeX extensions** needed by LaTeX: `\protected`,
    `\detokenize`, `\unexpanded`, `\numexpr` and friends, `\ifdefined`,

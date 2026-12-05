@@ -7,7 +7,7 @@ use crate::eqtb::{self, Eqtb, SaveEntry, Slot, Value};
 use crate::files::FileFinder;
 use crate::hyph::Hyphenator;
 use crate::input::InputLevel;
-use crate::node::{Glue, Node};
+use crate::node::{Fraction, Glue, Node};
 use crate::page::PageState;
 use crate::tfm::Font;
 use crate::token::*;
@@ -34,11 +34,13 @@ pub struct ListState {
     pub clang: i32,
     pub prev_graf: i32,
     pub mode_line: i32,
+    /// Math mode's `incompleat_noad` (a fraction waiting for its denominator).
+    pub incompleat: Option<Box<Fraction>>,
 }
 
 impl ListState {
     pub fn new(mode: i32) -> ListState {
-        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0 }
+        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0, incompleat: None }
     }
 }
 
@@ -169,8 +171,18 @@ pub struct Engine {
     pub breadth_max: i32,
     pub show_prefix: String,
     pub math_warned: bool,
+    /// Glue totals of the last hpack/vpack (TeX's total_stretch/total_shrink).
+    pub total_stretch: [Scaled; 4],
+    pub total_shrink: [Scaled; 4],
+    /// Alignment state (§770): the stack of enclosing alignments and the current one.
+    pub align_stack: Vec<(Option<crate::align::AlignState>, i32)>,
+    pub align: Option<crate::align::AlignState>,
     /// Help lines for the next error, in display order.
     pub help: Vec<String>,
+    pub use_err_help: bool,
+    /// The token list being built by the current scanner, shown by `runaway` (TeX's temp_head/def_ref/hold_head).
+    pub scan_buf: Vec<Token>,
+    pub long_help_seen: bool,
     pub tally: usize,
     pub trick_buf: [u8; ERROR_LINE],
     pub trick_count: usize,
@@ -271,7 +283,14 @@ impl Engine {
             breadth_max: 0,
             show_prefix: String::new(),
             math_warned: false,
+            total_stretch: [0; 4],
+            total_shrink: [0; 4],
+            align_stack: Vec::new(),
+            align: None,
             help: Vec::new(),
+            use_err_help: false,
+            scan_buf: Vec::new(),
+            long_help_seen: false,
             tally: 0,
             trick_buf: [0; ERROR_LINE],
             trick_count: 0,
@@ -288,7 +307,7 @@ impl Engine {
         }
         let frozen: [&[u8]; 13] = [
             b"",
-            b"inaccessible ",
+            b"inaccessible",
             b"cr",
             b"endgroup",
             b"right",
@@ -545,7 +564,7 @@ impl Engine {
 
     pub fn push_nest(&mut self) {
         let line = self.line();
-        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line };
+        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None };
         let old = std::mem::replace(&mut self.cur_list, new);
         self.nest.push(old);
     }
@@ -901,8 +920,16 @@ impl Engine {
         } else if self.selector == TERM_ONLY {
             self.selector = NO_PRINT;
         }
-        for h in std::mem::take(&mut self.help) {
-            self.print_nl(&h);
+        if self.use_err_help {
+            self.print_ln();
+            if let Some(t) = self.eq.toks[crate::eqtb::toks::ERR_HELP].clone() {
+                self.token_show(&t);
+            }
+            self.help.clear();
+        } else {
+            for h in std::mem::take(&mut self.help) {
+                self.print_nl(&h);
+            }
         }
         self.print_ln();
         self.selector = old;
@@ -918,6 +945,25 @@ impl Engine {
         self.help = vec![s.to_string()];
         self.error();
         self.fatal = Some(s.to_string());
+        self.stop_requested = true;
+    }
+
+    /// TeX's `confusion` (§95): an internal consistency check failed.
+    pub fn confusion(&mut self, s: &str) {
+        if self.stop_requested {
+            return;
+        }
+        if self.history_errors == 0 {
+            self.print_err("This can't happen (");
+            self.print(s);
+            self.print_char(b')');
+            self.help(&["I'm broken. Please show this to someone who can fix can fix"]);
+        } else {
+            self.print_err("I can't go on meeting you like this");
+            self.help(&["One of your faux pas seems to have wounded me deeply...", "in fact, I'm barely conscious. Please fix it and try again."]);
+        }
+        self.error();
+        self.fatal = Some(format!("This can't happen ({s})"));
         self.stop_requested = true;
     }
 

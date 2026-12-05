@@ -1,0 +1,17 @@
+% Math-heavy benchmark: formulas, displays, matrices and alignments, repeated.
+\def\block{%
+\noindent The roots of $ax^2+bx+c=0$ are $x={-b\pm\sqrt{b^2-4ac}\over 2a}$, and
+$\sum_{k=1}^n k^2 = {n(n+1)(2n+1)\over6}$ for every $n\ge1$; also
+$\int_0^\infty e^{-x^2}\,dx={\sqrt\pi\over2}$ and $\lim_{n\to\infty}(1+1/n)^n=e$.
+$$\eqalignno{(a+b)^n&=\sum_{k=0}^n{n\choose k}a^kb^{n-k},&(1)\cr
+ \Gamma(z)&=\int_0^\infty t^{z-1}e^{-t}\,dt.&(2)\cr}$$
+$$A=\pmatrix{a_{11}&a_{12}&\ldots&a_{1n}\cr a_{21}&a_{22}&\ldots&a_{2n}\cr
+ \vdots&\vdots&\ddots&\vdots\cr a_{m1}&a_{m2}&\ldots&a_{mn}\cr},\qquad
+ |x|=\cases{x,&if $x\ge0$;\cr -x,&otherwise.\cr}$$
+\halign to\hsize{\tabskip=0pt plus 1fil#\hfil&\hfil$#$\hfil&\hfil#\tabskip=0pt\cr
+Name&\hbox{Formula}&Value\cr \noalign{\hrule}
+Euler&e^{i\pi}+1=0&exact\cr Basel&\sum 1/n^2=\pi^2/6&1.6449\cr}
+\par}
+\def\ten{\block\block\block\block\block\block\block\block\block\block}
+\ten\ten\ten
+\bye

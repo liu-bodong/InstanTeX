@@ -30,6 +30,7 @@ impl Engine {
         }
         if self.cur_cmd != LEFT_BRACE {
             self.print_err("Missing { inserted");
+            self.help(&[r#"A left brace was mandatory here, so I've put one in."#, r#"You might want to delete and/or insert some corrections"#, r#"so that I will find a matching right brace soon."#, r#"(If you're confused by all this, try typing `I}' now.)"#]);
             self.back_error();
             self.cur_tok = Token::Char(LEFT_BRACE, b'{' as u32);
             self.cur_cmd = LEFT_BRACE;
@@ -70,6 +71,7 @@ impl Engine {
 
     pub fn mu_error(&mut self) {
         self.print_err("Incompatible glue units");
+        self.help(&[r#"I'm going to assume that 1mu=1pt when they're mixed."#]);
         self.error();
     }
 
@@ -122,6 +124,7 @@ impl Engine {
             self.cur_val = v as i32;
             if v > 255 {
                 self.print_err("Improper alphabetic constant");
+                self.help(&[r#"A one-character control sequence belongs after a ` mark."#, r#"So I'm essentially inserting \0 here."#]);
                 self.cur_val = b'0' as i32;
                 self.back_error();
             } else {
@@ -153,6 +156,7 @@ impl Engine {
                 if self.cur_val >= m && (self.cur_val > m || d > 7 || self.radix != 10) {
                     if ok_so_far {
                         self.print_err("Number too big");
+                        self.help(&[r#"I can only go up to 2147483647='17777777777="7FFFFFFF,"#, r#"so I'm using that number instead of yours."#]);
                         self.error();
                         self.cur_val = INFINITY;
                         ok_so_far = false;
@@ -164,6 +168,7 @@ impl Engine {
             }
             if vacuous {
                 self.print_err("Missing number, treated as zero");
+                self.help(&[r#"A number should have been here; I inserted `0'."#, r#"(If you can't figure out why I needed to see a number,"#, r#"look up `weird error' in the index to The TeXbook.)"#]);
                 self.back_error();
             } else if self.cur_cmd != SPACER {
                 self.back_input();
@@ -188,6 +193,7 @@ impl Engine {
             TOKS_REGISTER | ASSIGN_TOKS | DEF_FAMILY | SET_FONT | DEF_FONT => {
                 if level != TOK_VAL {
                     self.print_err("Missing number, treated as zero");
+                    self.help(&[r#"A number should have been here; I inserted `0'."#, r#"(If you can't figure out why I needed to see a number,"#, r#"look up `weird error' in the index to The TeXbook.)"#]);
                     self.back_error();
                     self.cur_val = 0;
                     self.cur_val_level = DIMEN_VAL;
@@ -225,6 +231,7 @@ impl Engine {
             SET_AUX => {
                 if self.mode().abs() != m as i32 {
                     self.print_err("Improper ");
+                    self.help(&[r#"You can refer to \spacefactor only in horizontal mode;"#, r#"you can refer to \prevdepth only in vertical mode; and"#, r#"neither of these is meaningful inside \write. So"#, r#"I'm forgetting what you said and using zero instead."#]);
                     self.print_cmd_chr(SET_AUX, m);
                     self.error();
                     self.cur_val = 0;
@@ -351,6 +358,7 @@ impl Engine {
             }
             _ => {
                 self.print_err("You can't use `");
+                self.help(&[r#"I'm forgetting what you said and using zero instead."#]);
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.print("' after ");
                 self.print_esc("the");
@@ -457,6 +465,7 @@ impl Engine {
                     while self.scan_keyword("l") {
                         if self.cur_order == crate::node::FILLL {
                             self.print_err("Illegal unit of measure (");
+                            self.help(&[r#"I dddon't go any higher than filll."#]);
                             self.print("replaced by filll)");
                             self.error();
                         } else {
@@ -509,6 +518,7 @@ impl Engine {
                 if mu {
                     if !self.scan_keyword("mu") {
                         self.print_err("Illegal unit of measure (");
+                        self.help(&[r#"The unit of measurement in math glue must be mu."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
                         self.print("mu inserted)");
                         self.error();
                     }
@@ -549,6 +559,7 @@ impl Engine {
                     break 'attach_sign;
                 } else {
                     self.print_err("Illegal unit of measure (");
+                    self.help(&[r#"Dimensions can be in units of em, ex, in, pt, pc,"#, r#"cm, mm, dd, cc, bp, or sp; but yours is a new one!"#, r#"I'll assume that you meant to say pt, for printer's points."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
                     self.print("pt inserted)");
                     self.error();
                     None
@@ -576,6 +587,7 @@ impl Engine {
         // attach_sign:
         if self.arith_error || self.cur_val.unsigned_abs() >= 0o10000000000 {
             self.print_err("Dimension too large");
+            self.help(&[r#"I can't work with sizes bigger than about 19 feet."#, r#"Continue and I'll use the largest value I can."#]);
             self.error();
             self.cur_val = MAX_DIMEN;
             self.arith_error = false;
@@ -589,6 +601,7 @@ impl Engine {
         let mag = self.eq.int[int::MAG];
         if self.mag_set > 0 && mag != self.mag_set {
             self.print_err("Incompatible magnification (");
+            self.help(&[r#"I can handle only one magnification ratio per job. So I've"#, r#"reverted to the magnification you used earlier on this run."#]);
             self.print_int(mag as i64);
             self.print(");");
             self.print_nl(" the previous value will be retained");
@@ -598,6 +611,7 @@ impl Engine {
         let mag = self.eq.int[int::MAG];
         if mag <= 0 || mag > 32768 {
             self.print_err("Illegal magnification has been changed to 1000");
+            self.help(&[r#"The magnification ratio must be between 1 and 32768."#]);
             self.error();
             self.eq.int[int::MAG] = 1000;
         }
@@ -647,6 +661,14 @@ impl Engine {
         self.scan_int();
         if self.cur_val < 0 || self.cur_val > max {
             self.print_err(msg);
+            let h: &[&str] = match msg {
+                "Bad register code" => &["A register number must be between 0 and 255.", "I changed this one to zero."],
+                "Bad character code" => &["A character number must be between 0 and 255.", "I changed this one to zero."],
+                "Bad mathchar" => &["A mathchar number must be between 0 and 32767.", "I changed this one to zero."],
+                "Bad delimiter code" => &["A numeric delimiter code must be between 0 and 2^{27}-1.", "I changed this one to zero."],
+                _ => &["Since I expected to read a number between 0 and 15,", "I changed this one to zero."],
+            };
+            self.help(h);
             self.print(" (");
             self.print_int(self.cur_val as i64);
             self.print(")");
@@ -687,6 +709,7 @@ impl Engine {
             self.eq.fam[m + self.cur_val as usize]
         } else {
             self.print_err("Missing font identifier");
+            self.help(&[r#"I was looking for a control sequence whose"#, r#"current meaning has been defined by \font."#]);
             self.back_error();
             0
         };
@@ -715,6 +738,7 @@ impl Engine {
         };
         if !ok {
             self.print_err("Font ");
+            self.help(&[r#"To increase the number of font parameters, you must"#, r#"use \fontdimen immediately after the \font is loaded."#]);
             self.print_font_id(f);
             self.print(" has only ");
             self.print_int(np as i64);
@@ -760,7 +784,7 @@ impl Engine {
     pub fn scan_toks(&mut self, macro_def: bool, xpand: bool) -> (Vec<Token>, usize) {
         self.scanner_status = if macro_def { DEFINING } else { ABSORBING };
         self.warning_index = self.cur_cs;
-        let mut out: Vec<Token> = Vec::new();
+        let saved_buf = std::mem::take(&mut self.scan_buf);
         let mut hash_brace: Option<Token> = None;
         let mut t: u32 = b'0' as u32;
         let mut body_start = 0;
@@ -780,38 +804,41 @@ impl Engine {
                         self.get_token();
                         if self.cur_tok.is_left_brace() {
                             hash_brace = Some(self.cur_tok);
-                            out.push(self.cur_tok);
-                            out.push(Token::Char(END_MATCH, 0));
+                            self.scan_buf.push(self.cur_tok);
+                            self.scan_buf.push(Token::Char(END_MATCH, 0));
                             break;
                         }
                         if t == b'9' as u32 {
                             self.print_err("You already have nine parameters");
+                            self.help(&[r#"I'm going to ignore the # sign you just used,"#, r#"as well as the token that followed it."#]);
                             self.error();
                             continue;
                         }
                         t += 1;
                         if self.cur_tok != Token::Char(OTHER_CHAR, t) {
                             self.print_err("Parameters must be numbered consecutively");
+                            self.help(&[r#"I've inserted the digit you should have used after the #."#, r#"Type `1' to delete what you did use."#]);
                             self.back_error();
                         }
                         self.cur_tok = s;
                     }
-                    out.push(self.cur_tok);
+                    self.scan_buf.push(self.cur_tok);
                 }
                 if hash_brace.is_none() {
-                    out.push(Token::Char(END_MATCH, 0));
+                    self.scan_buf.push(Token::Char(END_MATCH, 0));
                     if self.cur_cmd == RIGHT_BRACE {
                         self.print_err("Missing { inserted");
+                        self.help(&[r#"Where was the left brace? You said something like `\def\a}',"#, r#"which I'm going to interpret as `\def\a{}'."#]);
                         self.align_state += 1;
                         self.error();
-                        body_start = out.len();
+                        body_start = self.scan_buf.len();
                         break 'found;
                     }
                 }
             } else {
                 self.scan_left_brace();
             }
-            body_start = out.len();
+            body_start = self.scan_buf.len();
             // §477: the body
             let mut unbalance = 1;
             loop {
@@ -832,7 +859,7 @@ impl Engine {
                             self.expand();
                         } else {
                             let toks = self.the_toks();
-                            out.extend(toks);
+                            self.scan_buf.extend(toks);
                         }
                         if self.stop_requested {
                             break 'found;
@@ -869,6 +896,7 @@ impl Engine {
                             }
                             _ => {
                                 self.print_err("Illegal parameter number in definition of ");
+                                self.help(&[r#"You meant to type ## instead of #, right?"#, r#"Or maybe a } was forgotten somewhere earlier, and things"#, r#"are all screwed up? I'm going to assume that you meant ##."#]);
                                 self.sprint_cs(self.warning_index);
                                 self.back_error();
                                 self.cur_tok = s;
@@ -876,13 +904,14 @@ impl Engine {
                         }
                     }
                 }
-                out.push(self.cur_tok);
+                self.scan_buf.push(self.cur_tok);
             }
         }
         self.scanner_status = NORMAL;
         if let Some(h) = hash_brace {
-            out.push(h);
+            self.scan_buf.push(h);
         }
+        let out = std::mem::replace(&mut self.scan_buf, saved_buf);
         (out, body_start)
     }
 }
