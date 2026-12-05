@@ -323,13 +323,32 @@ impl Engine {
             }
             LAST_ITEM => {
                 if m >= INPUT_LINE_NO_CODE {
-                    self.cur_val = if m == INPUT_LINE_NO_CODE { self.line() } else { self.last_badness };
-                    self.cur_val_level = INT_VAL;
+                    if m >= ETEX_GLUE {
+                        self.fetch_etex_glue_item(m);
+                    } else if m >= ETEX_DIM {
+                        self.cur_val = self.fetch_etex_dimen(m);
+                        self.cur_val_level = DIMEN_VAL;
+                    } else {
+                        self.cur_val = match m {
+                            INPUT_LINE_NO_CODE => self.line(),
+                            BADNESS_CODE => self.last_badness,
+                            _ => self.fetch_etex_int(m),
+                        };
+                        self.cur_val_level = INT_VAL;
+                    }
                 } else {
                     self.cur_val = 0;
                     self.cur_glue = Glue::ZERO;
-                    self.cur_val_level = m as u8;
-                    if let Some(t) = self.cur_list.list.last() {
+                    let tail = self.cur_list.list.last();
+                    if m == LAST_NODE_TYPE_CODE {
+                        self.cur_val_level = INT_VAL;
+                        if tail.is_none() || self.mode() == 0 {
+                            self.cur_val = -1;
+                        }
+                    } else {
+                        self.cur_val_level = m as u8;
+                    }
+                    if let Some(t) = tail {
                         if self.mode() != 0 {
                             match (m, t) {
                                 (0, Node::Penalty(p)) => self.cur_val = *p,
@@ -340,6 +359,11 @@ impl Engine {
                                         self.cur_val_level = MU_VAL;
                                     }
                                 }
+                                (LAST_NODE_TYPE_CODE, t) => {
+                                    if let Some(ty) = t.tex_type() {
+                                        self.cur_val = if ty <= 13 { ty as i32 + 1 } else { 15 };
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -347,6 +371,7 @@ impl Engine {
                         match m {
                             0 => self.cur_val = self.page.last_penalty,
                             1 => self.cur_val = self.page.last_kern,
+                            LAST_NODE_TYPE_CODE => self.cur_val = self.page.last_node_type,
                             _ => {
                                 if let Some(g) = self.page.last_glue {
                                     self.cur_glue = g;

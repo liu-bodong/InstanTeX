@@ -387,6 +387,7 @@ impl Engine {
     /// TeX's `mlist_to_hlist` (§726).
     pub fn mlist_to_hlist(&mut self, mut list: Vec<Node>, style: u8, penalties: bool) -> Vec<Node> {
         let saved_adjust = self.adjust_tail.take();
+        let saved_pre = self.pre_adjust_tail.take();
         let mut m = self.new_m(style);
         let mut q = 0usize;
         let mut r: Option<usize> = None;
@@ -650,6 +651,7 @@ impl Engine {
             r_type = t;
         }
         self.adjust_tail = saved_adjust;
+        self.pre_adjust_tail = saved_pre;
         out
     }
 
@@ -1622,8 +1624,10 @@ impl Engine {
     fn finish_displayed_math(&mut self, p: Vec<Node>, mut a: Option<BoxNode>, l: bool, danger: bool) {
         let hl = self.mlist_to_hlist(p, DISPLAY_STYLE, false);
         self.adjust_tail = Some(Vec::new());
+        self.pre_adjust_tail = Some(Vec::new());
         let mut b = self.hpack(hl, 0, ADDITIONAL);
         let t = self.adjust_tail.take().unwrap_or_default();
+        let pre_t = self.pre_adjust_tail.take().unwrap_or_default();
         let mut w = b.width;
         let z = self.eq.dimen[dimen::DISPLAY_WIDTH];
         let s = self.eq.dimen[dimen::DISPLAY_INDENT];
@@ -1693,6 +1697,7 @@ impl Engine {
             }
         }
         self.cur_list.list.extend(t);
+        self.cur_list.list.extend(pre_t);
         self.tail_append(Node::Penalty(self.eq.int[int::POST_DISPLAY_PENALTY]));
         if g2 > 0 {
             self.tail_append(Node::new_param_glue(self.eq.glue[g2], g2));

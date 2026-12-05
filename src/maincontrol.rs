@@ -705,6 +705,7 @@ impl Engine {
             HBOX_GROUP => self.package(0),
             ADJUSTED_HBOX_GROUP => {
                 self.adjust_tail = Some(Vec::new());
+                self.pre_adjust_tail = Some(Vec::new());
                 self.package(0);
             }
             VBOX_GROUP => {
@@ -722,12 +723,13 @@ impl Engine {
                 let f = self.eq.int[int::FLOATING_PENALTY];
                 let g = self.unsave();
                 let n = g.saved[0];
+                let pre = g.saved.get(1) == Some(&1);
                 let list = self.pop_nest();
                 let p = self.vpack(list, 0, ADDITIONAL);
                 if n < 255 {
                     self.tail_append(Node::Ins { number: n as u16, height: p.height + p.depth, depth: d, split_top: q, float_cost: f, list: p.list });
                 } else {
-                    self.tail_append(Node::Adjust { list: p.list });
+                    self.tail_append(Node::Adjust { list: p.list, pre });
                 }
                 if self.nest.is_empty() {
                     self.build_page();
@@ -790,6 +792,9 @@ impl Engine {
                 bx.shift = box_context;
             }
             if self.mode().abs() == VMODE {
+                if let Some(pre) = self.pre_adjust_tail.take() {
+                    self.cur_list.list.extend(pre);
+                }
                 self.append_to_vlist(b);
                 if let Some(adj) = self.adjust_tail.take() {
                     self.cur_list.list.extend(adj);
@@ -1069,8 +1074,13 @@ impl Engine {
             }
         }
         let v = self.cur_val;
+        // pdfTeX: `\vadjust pre`
+        let pre = if self.etex { Some((self.cur_cmd == VADJUST && self.scan_keyword("pre")) as i32) } else { None };
         self.new_save_level(INSERT_GROUP);
         self.group_saved().push(v);
+        if let Some(pre) = pre {
+            self.group_saved().push(pre);
+        }
         self.scan_left_brace();
         self.normal_paragraph();
         self.push_nest();
@@ -1429,10 +1439,20 @@ impl Engine {
                 }
                 is_box = true;
             }
-            SHOW_THE_CODE => {
+            SHOW_THE_CODE | SHOW_TOKENS => {
                 let t = self.the_toks();
                 self.print_nl("> ");
                 self.token_show(&t);
+            }
+            SHOW_GROUPS => {
+                old = self.begin_diagnostic();
+                self.show_save_groups();
+                is_box = true;
+            }
+            SHOW_IFS => {
+                old = self.begin_diagnostic();
+                self.show_ifs();
+                is_box = true;
             }
             _ => {
                 old = self.begin_diagnostic();

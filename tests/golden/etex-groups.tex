@@ -1,0 +1,19 @@
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\tracingonline1 \scrollmode
+\showgroups
+{\begingroup \setbox3=\hbox to 10pt{\vbox spread 3pt{\noindent$\left(\mathchoice{}{\showgroups}{}{}\right)$}}\endgroup}
+\halign{#\cr\noalign{\showgroups}a\showgroups\cr}
+\moveleft 3pt\vtop{\insert100{\showgroups}\vadjust{\showgroups}}
+\tracinggroups=1
+{\begingroup\hbox{x}\endgroup}
+$$\halign{#\cr\vcenter{\showgroups}\cr}\eqno\showgroups x$$
+\discretionary{a}{\showgroups}{}
+\output={\showgroups\shipout\box255}
+\hbox{}\penalty-10000
+\showtokens{a#b \x{}}
+\message{\detokenize{a#b \x{}}}
+\protected\def\p{P}\edef\q{\p\unexpanded{\x#}}\show\q \show\p
+\protected\long\def\pp{}\show\pp
+\long\protected\outer\def\ppp{}\show\ppp
+\showifs \iftrue \ifcase 2 \or \or \unless\ifx aa\else \showifs \fi \fi \fi
+\end

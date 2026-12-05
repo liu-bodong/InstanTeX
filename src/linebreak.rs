@@ -886,14 +886,17 @@ impl Engine {
                 }
             };
             self.adjust_tail = Some(Vec::new());
+            self.pre_adjust_tail = Some(Vec::new());
             let mut bx = self.hpack(line, cur_width, EXACTLY);
             bx.shift = cur_indent;
             let adj = self.adjust_tail.take().unwrap_or_default();
+            let pre = self.pre_adjust_tail.take().unwrap_or_default();
             // §888
             let node = Node::HList(Box::new(bx));
             if k + 1 == breaks.len() {
                 last_box = Some(node.clone());
             }
+            self.cur_list.list.extend(pre);
             self.append_to_vlist(node);
             self.cur_list.list.extend(adj);
             // §890

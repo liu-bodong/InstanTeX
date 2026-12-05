@@ -585,12 +585,11 @@ impl Engine {
             self.print("; all text was ignored after line ");
             self.print_int(self.skip_line as i64);
             if self.cur_cs == 0 {
-                self.print_nl("");
-                self.print("File ended");
+                self.help[0] = "The file ended while I was skipping conditional text.".into();
             }
             self.cur_cs = 0;
-            self.error();
             self.ins_list(&[Token::Cs(FROZEN_FI)]);
+            self.error();
         }
         self.deletions_allowed = true;
     }

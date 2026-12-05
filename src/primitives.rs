@@ -327,13 +327,29 @@ impl Engine {
                     self.print("pt");
                 }
             }
+            IF_TEST if chr >= UNLESS_CODE => {
+                self.print_esc("unless");
+                self.print_cmd_chr(IF_TEST, chr - UNLESS_CODE);
+            }
             UNDEFINED_CS => self.print("undefined"),
-            CALL => self.print("macro"),
-            LONG_CALL => self.print_esc("long macro"),
-            OUTER_CALL => self.print_esc("outer macro"),
-            LONG_OUTER_CALL => {
-                self.print_esc("long");
-                self.print_esc("outer macro");
+            CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
+                let mut n = cmd - CALL;
+                if self.cur_mac.as_ref().is_some_and(|m| m.protected) {
+                    n += 4;
+                }
+                if n & 4 != 0 {
+                    self.print_esc("protected");
+                }
+                if n & 1 != 0 {
+                    self.print_esc("long");
+                }
+                if n & 2 != 0 {
+                    self.print_esc("outer");
+                }
+                if n > 0 {
+                    self.print_char(b' ');
+                }
+                self.print("macro");
             }
             END_TEMPLATE => self.print_esc("outer endtemplate"),
             RELAX => self.print_esc("relax"),

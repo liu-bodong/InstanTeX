@@ -43,13 +43,15 @@ pub struct PageState {
     pub last_glue: Option<Glue>,
     pub last_penalty: i32,
     pub last_kern: Scaled,
+    /// e-TeX's `last_node_type` for `\lastnodetype` on the current page.
+    pub last_node_type: i32,
     pub ins: Vec<PageIns>,
     pub best_height_plus_depth: Scaled,
 }
 
 impl PageState {
     pub fn new() -> PageState {
-        PageState { least_cost: AWFUL_BAD, ..PageState::default() }
+        PageState { least_cost: AWFUL_BAD, last_node_type: -1, ..PageState::default() }
     }
 }
 
@@ -374,6 +376,7 @@ impl Engine {
             self.page.last_glue = None;
             self.page.last_penalty = 0;
             self.page.last_kern = 0;
+            self.page.last_node_type = p.tex_type().map_or(0, |t| t as i32 + 1);
             match p {
                 Node::Glue { glue: g, .. } => self.page.last_glue = Some(*g),
                 Node::Penalty(v) => self.page.last_penalty = *v,
@@ -790,6 +793,7 @@ impl Engine {
         self.page.last_glue = None;
         self.page.last_penalty = 0;
         self.page.last_kern = 0;
+        self.page.last_node_type = -1;
         self.page.so_far[7] = 0;
         self.page.max_depth = 0;
         self.page.best_break = None;

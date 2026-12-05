@@ -52,7 +52,7 @@ pub enum Interaction {
     ErrorStop,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct CondRec {
     pub if_limit: u32,
     pub cur_if: u32,
@@ -81,6 +81,8 @@ pub struct Engine {
     pub cs_names: Vec<Vec<u8>>,
     pub cs_map: crate::fxhash::FxHashMap<Vec<u8>, u32>,
     pub prim_names: HashMap<(u8, u32), &'static str>,
+    /// pdfTeX's primitive table: the original meaning of every primitive, by name.
+    pub prim_by_name: HashMap<&'static [u8], (u8, u32)>,
     pub no_new_control_sequence: bool,
     // --- input
     pub input: Vec<InputLevel>,
@@ -123,6 +125,8 @@ pub struct Engine {
     pub cur_list: ListState,
     pub output_active: bool,
     pub adjust_tail: Option<Vec<Node>>,
+    /// pdfTeX's pre-adjustment list (`\vadjust pre` material).
+    pub pre_adjust_tail: Option<Vec<Node>>,
     pub last_badness: i32,
     pub pack_begin_line: i32,
     pub font_in_short_display: usize,
@@ -182,6 +186,12 @@ pub struct Engine {
     pub use_err_help: bool,
     /// e-TeX extended mode (with pdfTeX's primitives), as `pdftex -etex`.
     pub etex: bool,
+    /// pdfTeX's `is_in_csname`, for `\ifincsname`.
+    pub is_in_csname: bool,
+    /// When the run started, for `\pdfelapsedtime`.
+    pub start_time: std::time::Instant,
+    /// pdfTeX's `\pdfrandomseed`.
+    pub random_seed: i32,
     /// The token list being built by the current scanner, shown by `runaway` (TeX's temp_head/def_ref/hold_head).
     pub scan_buf: Vec<Token>,
     pub long_help_seen: bool,
@@ -206,6 +216,7 @@ impl Engine {
             cs_names: Vec::new(),
             cs_map: Default::default(),
             prim_names: HashMap::new(),
+            prim_by_name: HashMap::new(),
             no_new_control_sequence: true,
             input: Vec::new(),
             param_stack: Vec::new(),
@@ -242,6 +253,7 @@ impl Engine {
             cur_list: ListState::new(VMODE),
             output_active: false,
             adjust_tail: None,
+            pre_adjust_tail: None,
             last_badness: 0,
             pack_begin_line: 0,
             font_in_short_display: 0,
@@ -292,6 +304,9 @@ impl Engine {
             help: Vec::new(),
             use_err_help: false,
             etex: false,
+            is_in_csname: false,
+            start_time: std::time::Instant::now(),
+            random_seed: (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_micros()).unwrap_or(0) as i32 * 1000) & 0x7FFF_FFFF,
             scan_buf: Vec::new(),
             long_help_seen: false,
             tally: 0,
@@ -459,6 +474,7 @@ impl Engine {
         self.eq.meaning[p as usize] = Meaning::Cmd(cmd, chr);
         self.eq.meaning_level[p as usize] = 1;
         self.prim_names.entry((cmd, chr)).or_insert(name);
+        self.prim_by_name.insert(name.as_bytes(), (cmd, chr));
     }
 
     #[inline]
@@ -513,9 +529,13 @@ impl Engine {
 
     pub fn new_save_level(&mut self, c: u8) {
         self.save_stack.push(SaveEntry::Boundary { group: self.cur_group, saved_level: self.cur_level, line: self.line() });
-        self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line: self.line(), saved: Vec::new() });
-        self.cur_level += 1;
+        let line = self.line();
+        self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line, saved: Vec::new() });
         self.cur_group = c;
+        if self.eq.int[crate::eqtb::int::TRACING_GROUPS] > 0 {
+            self.group_trace(false, c, self.cur_level as i32, line);
+        }
+        self.cur_level += 1;
     }
 
     pub fn save_for_after(&mut self, t: Token) {
@@ -528,6 +548,7 @@ impl Engine {
     /// Returns the group's extra data.
     pub fn unsave(&mut self) -> GroupData {
         let g = self.groups.pop().expect("unsave without group");
+        let code = self.cur_group;
         let mut tokens = Vec::new();
         loop {
             match self.save_stack.pop() {
@@ -548,6 +569,9 @@ impl Engine {
             }
         }
         self.cur_level -= 1;
+        if self.eq.int[crate::eqtb::int::TRACING_GROUPS] > 0 {
+            self.group_trace(true, code, self.cur_level as i32, g.line);
+        }
         for t in tokens {
             self.back_token(t);
         }

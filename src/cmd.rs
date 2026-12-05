@@ -156,10 +156,50 @@ pub const GLOBAL_BOX_FLAG: i32 = BOX_FLAG + 32768;
 pub const SHIP_OUT_FLAG: i32 = BOX_FLAG + 65536;
 pub const LEADER_FLAG: i32 = SHIP_OUT_FLAG + 1;
 
-// last_item modifiers
-pub const LAST_NODE_TYPE_CODE: u32 = 3; // reserved (eTeX)
+// last_item modifiers (pdftex.web §416)
+pub const LAST_NODE_TYPE_CODE: u32 = 3;
 pub const INPUT_LINE_NO_CODE: u32 = 4;
 pub const BADNESS_CODE: u32 = 5;
+pub const PDFTEX_VERSION_CODE: u32 = 6;
+pub const PDF_LAST_OBJ_CODE: u32 = 7;
+pub const PDF_LAST_XFORM_CODE: u32 = 8;
+pub const PDF_LAST_XIMAGE_CODE: u32 = 9;
+pub const PDF_LAST_XIMAGE_PAGES_CODE: u32 = 10;
+pub const PDF_LAST_ANNOT_CODE: u32 = 11;
+pub const PDF_LAST_X_POS_CODE: u32 = 12;
+pub const PDF_LAST_Y_POS_CODE: u32 = 13;
+pub const PDF_RETVAL_CODE: u32 = 14;
+pub const PDF_LAST_XIMAGE_COLORDEPTH_CODE: u32 = 15;
+pub const ELAPSED_TIME_CODE: u32 = 16;
+pub const PDF_SHELL_ESCAPE_CODE: u32 = 17;
+pub const RANDOM_SEED_CODE: u32 = 18;
+pub const PDF_LAST_LINK_CODE: u32 = 19;
+pub const ETEX_INT: u32 = 20;
+pub const ETEX_VERSION_CODE: u32 = ETEX_INT;
+pub const CURRENT_GROUP_LEVEL_CODE: u32 = ETEX_INT + 1;
+pub const CURRENT_GROUP_TYPE_CODE: u32 = ETEX_INT + 2;
+pub const CURRENT_IF_LEVEL_CODE: u32 = ETEX_INT + 3;
+pub const CURRENT_IF_TYPE_CODE: u32 = ETEX_INT + 4;
+pub const CURRENT_IF_BRANCH_CODE: u32 = ETEX_INT + 5;
+pub const GLUE_STRETCH_ORDER_CODE: u32 = ETEX_INT + 6;
+pub const GLUE_SHRINK_ORDER_CODE: u32 = ETEX_INT + 7;
+pub const ETEX_DIM: u32 = ETEX_INT + 8;
+pub const FONT_CHAR_WD_CODE: u32 = ETEX_DIM;
+pub const FONT_CHAR_HT_CODE: u32 = ETEX_DIM + 1;
+pub const FONT_CHAR_DP_CODE: u32 = ETEX_DIM + 2;
+pub const FONT_CHAR_IC_CODE: u32 = ETEX_DIM + 3;
+pub const PAR_SHAPE_LENGTH_CODE: u32 = ETEX_DIM + 4;
+pub const PAR_SHAPE_INDENT_CODE: u32 = ETEX_DIM + 5;
+pub const PAR_SHAPE_DIMEN_CODE: u32 = ETEX_DIM + 6;
+pub const GLUE_STRETCH_CODE: u32 = ETEX_DIM + 7;
+pub const GLUE_SHRINK_CODE: u32 = ETEX_DIM + 8;
+pub const ETEX_GLUE: u32 = ETEX_DIM + 9;
+pub const MU_TO_GLUE_CODE: u32 = ETEX_GLUE;
+pub const ETEX_MU: u32 = ETEX_GLUE + 1;
+pub const GLUE_TO_MU_CODE: u32 = ETEX_MU;
+pub const ETEX_EXPR: u32 = ETEX_MU + 1;
+/// e-TeX's `unless_code`: added to an if code by `\unless`.
+pub const UNLESS_CODE: u32 = 32;
 
 // convert codes
 pub const NUMBER_CODE: u32 = 0;
@@ -194,6 +234,13 @@ pub const IF_EOF_CODE: u32 = 13;
 pub const IF_TRUE_CODE: u32 = 14;
 pub const IF_FALSE_CODE: u32 = 15;
 pub const IF_CASE_CODE: u32 = 16;
+pub const IF_DEF_CODE: u32 = 17;
+pub const IF_CS_CODE: u32 = 18;
+pub const IF_FONT_CHAR_CODE: u32 = 19;
+pub const IF_IN_CSNAME_CODE: u32 = 20;
+pub const IF_PDFPRIMITIVE_CODE: u32 = 21;
+pub const IF_PDFABS_NUM_CODE: u32 = 22;
+pub const IF_PDFABS_DIM_CODE: u32 = 23;
 
 pub const FI_CODE: u32 = 2;
 pub const ELSE_CODE: u32 = 3;
@@ -205,6 +252,9 @@ pub const SHOW_CODE: u32 = 0;
 pub const SHOW_BOX_CODE: u32 = 1;
 pub const SHOW_THE_CODE: u32 = 2;
 pub const SHOW_LISTS_CODE: u32 = 3;
+pub const SHOW_GROUPS: u32 = 4;
+pub const SHOW_TOKENS: u32 = 5;
+pub const SHOW_IFS: u32 = 6;
 
 // extension
 pub const OPEN_NODE: u32 = 0;

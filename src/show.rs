@@ -255,8 +255,11 @@ impl Engine {
                 self.print_esc("mark");
                 self.print_mark(toks);
             }
-            Node::Adjust { list } => {
+            Node::Adjust { list, pre } => {
                 self.print_esc("vadjust");
+                if *pre {
+                    self.print(" pre ");
+                }
                 self.node_list_display(list);
             }
             Node::Unset(u) => {

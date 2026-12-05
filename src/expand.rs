@@ -25,6 +25,25 @@ impl Engine {
                         self.begin_token_list(m, MARK_TEXT);
                     }
                 }
+                EXPAND_AFTER if self.cur_chr != 0 => {
+                    // \unless: negate a boolean conditional (§1497)
+                    self.get_token();
+                    if self.cur_cmd == IF_TEST && self.cur_chr != IF_CASE_CODE {
+                        self.cur_chr += UNLESS_CODE;
+                        if self.eq.int[int::TRACING_COMMANDS] > 1 {
+                            self.show_cur_cmd_chr();
+                        }
+                        self.conditional();
+                    } else {
+                        self.print_err("You can't use `");
+                        self.print_esc("unless");
+                        self.print("' before `");
+                        self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+                        self.print_char(b'\'');
+                        self.help(&["Continue, and I'll forget that it ever happened."]);
+                        self.back_error();
+                    }
+                }
                 EXPAND_AFTER => {
                     self.get_token();
                     let t = self.cur_tok;
@@ -59,6 +78,9 @@ impl Engine {
                 }
                 IF_TEST => self.conditional(),
                 FI_OR_ELSE => {
+                    if self.eq.int[int::TRACING_IFS] > 0 && self.eq.int[int::TRACING_COMMANDS] <= 1 {
+                        self.show_cur_cmd_chr();
+                    }
                     if self.cur_chr > self.if_limit {
                         if self.if_limit == IF_CODE {
                             self.insert_relax();
@@ -119,7 +141,8 @@ impl Engine {
         }
     }
 
-    fn cs_name(&mut self) {
+    /// Scans the characters of a `\csname` up to `\endcsname` (§372), expanding as it goes.
+    pub fn scan_cs_name_chars(&mut self) -> Vec<u8> {
         let mut name: Vec<u8> = Vec::new();
         loop {
             self.get_x_token();
@@ -140,6 +163,23 @@ impl Engine {
             self.back_input();
             self.error();
         }
+        name
+    }
+
+    /// The control sequence with this name, if it exists (no new entry is made).
+    pub fn lookup_cs_name(&self, name: &[u8]) -> Option<u32> {
+        match name.len() {
+            0 => Some(NULL_CS),
+            1 => Some(SINGLE_BASE + name[0] as u32),
+            _ => self.cs_map.get(name).copied(),
+        }
+    }
+
+    fn cs_name(&mut self) {
+        let b = self.is_in_csname;
+        self.is_in_csname = true;
+        let name = self.scan_cs_name_chars();
+        self.is_in_csname = b;
         let cs = self.intern(&name);
         self.cur_cs = cs;
         if matches!(self.eq.meaning[cs as usize], Meaning::Undefined) {
@@ -237,6 +277,16 @@ impl Engine {
 
     /// TeX's `the_toks` (§465).
     pub fn the_toks(&mut self) -> Vec<Token> {
+        if self.cur_chr & 1 == 1 {
+            // \unexpanded, \detokenize, \showtokens (pdftex.web §1426)
+            let c = self.cur_chr;
+            let t = self.scan_general_text();
+            if c == 1 {
+                return t;
+            }
+            let s = self.capture(|e| e.token_show(&t));
+            return Engine::str_toks(&s);
+        }
         self.get_x_token();
         self.scan_something_internal(TOK_VAL, false);
         if self.cur_val_level >= IDENT_VAL {
@@ -580,8 +630,30 @@ impl Engine {
             self.shown_mode = self.mode();
         }
         self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        if self.eq.int[int::TRACING_IFS] > 0 && self.cur_cmd >= IF_TEST && self.cur_cmd <= FI_OR_ELSE {
+            self.print(": ");
+            let (mut n, l) = if self.cur_cmd == FI_OR_ELSE {
+                self.print_cmd_chr(IF_TEST, self.cur_if);
+                self.print_char(b' ');
+                (0, self.if_line)
+            } else {
+                (1, self.line())
+            };
+            n += self.cond_stack.len() as i64;
+            self.print("(level ");
+            self.print_int(n);
+            self.print_char(b')');
+            self.print_if_line(l);
+        }
         self.print_char(b'}');
         self.end_diagnostic(false, old);
+    }
+
+    pub fn print_if_line(&mut self, l: i32) {
+        if l != 0 {
+            self.print(" entered on line ");
+            self.print_int(l as i64);
+        }
     }
 
     // ------------------------------------------------------------------

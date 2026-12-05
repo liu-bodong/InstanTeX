@@ -79,7 +79,8 @@ pub enum Node {
     Rule { width: Scaled, height: Scaled, depth: Scaled },
     Ins { number: u16, height: Scaled, depth: Scaled, split_top: Glue, float_cost: i32, list: Vec<Node> },
     Mark { toks: TokList },
-    Adjust { list: Vec<Node> },
+    /// `pre` is pdfTeX's `\vadjust pre`.
+    Adjust { list: Vec<Node>, pre: bool },
     Disc { pre: Vec<Node>, post: Vec<Node>, replace: u16 },
     Whatsit(Whatsit),
     Math { subtype: u8, width: Scaled },
@@ -243,6 +244,33 @@ impl Node {
             Node::HList(b) | Node::VList(b) => Some(b),
             _ => None,
         }
+    }
+}
+
+impl Node {
+    /// TeX's node `type` (§133–§159, §682–§688); `None` for a character node.
+    pub fn tex_type(&self) -> Option<u8> {
+        Some(match self {
+            Node::Char { .. } => return None,
+            Node::HList(_) => 0,
+            Node::VList(_) => 1,
+            Node::Rule { .. } => 2,
+            Node::Ins { .. } => 3,
+            Node::Mark { .. } => 4,
+            Node::Adjust { .. } => 5,
+            Node::Lig { .. } => 6,
+            Node::Disc { .. } => 7,
+            Node::Whatsit(_) => 8,
+            Node::Math { .. } => 9,
+            Node::Glue { .. } => 10,
+            Node::Kern { .. } => 11,
+            Node::Penalty(_) => 12,
+            Node::Unset(_) => 13,
+            Node::Style(_) => 14,
+            Node::Choice(_) => 15,
+            Node::Noad(n) => n.kind,
+            Node::Fraction(_) => 25,
+        })
     }
 }
 
