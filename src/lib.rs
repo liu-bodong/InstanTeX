@@ -10,6 +10,10 @@ pub mod cmd;
 pub mod cond;
 pub mod engine;
 pub mod eqtb;
+pub mod etex;
+pub mod random;
+pub mod pdfext;
+pub mod image;
 pub mod expand;
 pub mod files;
 pub mod fxhash;
@@ -27,6 +31,7 @@ pub mod primitives;
 pub mod scan;
 pub mod show;
 pub mod tfm;
+pub mod trace;
 pub mod token;
 
 pub use engine::Engine;

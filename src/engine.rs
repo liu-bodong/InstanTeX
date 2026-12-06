@@ -36,11 +36,13 @@ pub struct ListState {
     pub mode_line: i32,
     /// Math mode's `incompleat_noad` (a fraction waiting for its denominator).
     pub incompleat: Option<Box<Fraction>>,
+    /// e-TeX's `delim_ptr`: index of the most recent \left or \middle noad in a math left group.
+    pub delim_ptr: Option<usize>,
 }
 
 impl ListState {
     pub fn new(mode: i32) -> ListState {
-        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0, incompleat: None }
+        ListState { mode, list: Vec::new(), prev_depth: IGNORE_DEPTH, space_factor: 1000, clang: 0, prev_graf: 0, mode_line: 0, incompleat: None, delim_ptr: None }
     }
 }
 
@@ -52,7 +54,7 @@ pub enum Interaction {
     ErrorStop,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct CondRec {
     pub if_limit: u32,
     pub cur_if: u32,
@@ -81,6 +83,8 @@ pub struct Engine {
     pub cs_names: Vec<Vec<u8>>,
     pub cs_map: crate::fxhash::FxHashMap<Vec<u8>, u32>,
     pub prim_names: HashMap<(u8, u32), &'static str>,
+    /// pdfTeX's primitive table: the original meaning of every primitive, by name.
+    pub prim_by_name: HashMap<&'static [u8], (u8, u32)>,
     pub no_new_control_sequence: bool,
     // --- input
     pub input: Vec<InputLevel>,
@@ -123,6 +127,8 @@ pub struct Engine {
     pub cur_list: ListState,
     pub output_active: bool,
     pub adjust_tail: Option<Vec<Node>>,
+    /// pdfTeX's pre-adjustment list (`\vadjust pre` material).
+    pub pre_adjust_tail: Option<Vec<Node>>,
     pub last_badness: i32,
     pub pack_begin_line: i32,
     pub font_in_short_display: usize,
@@ -131,6 +137,8 @@ pub struct Engine {
     pub dead_cycles: i32,
     pub insert_penalties: i32,
     pub cur_mark: [Option<TokList>; 5],
+    /// e-TeX's mark classes other than 0: top, first, bot, split first, split bot.
+    pub marks: std::collections::BTreeMap<u16, [Option<TokList>; 5]>,
     // --- line breaking / hyphenation
     pub hyph: Hyphenator,
     pub just_box: Option<Box<Node>>,
@@ -180,6 +188,26 @@ pub struct Engine {
     /// Help lines for the next error, in display order.
     pub help: Vec<String>,
     pub use_err_help: bool,
+    /// e-TeX extended mode (with pdfTeX's primitives), as `pdftex -etex`.
+    pub etex: bool,
+    /// pdfTeX's `frozen_primitive`: the internal form of \pdfprimitive (0 until e-TeX mode).
+    pub frozen_primitive: u32,
+    /// main_control should dispatch `cur_cmd` again without fetching (`goto reswitch`).
+    pub reswitch: bool,
+    /// e-TeX's `page_disc` and `split_disc`: items discarded at page and split tops.
+    pub page_disc: Vec<Node>,
+    pub split_disc: Vec<Node>,
+    /// Unhashed copies of primitives (pdfTeX's `prim_eqtb`), by name.
+    pub prim_copies: HashMap<Vec<u8>, u32>,
+    /// pdfTeX's `is_in_csname`, for `\ifincsname`.
+    pub is_in_csname: bool,
+    /// When the run started, for `\pdfelapsedtime`.
+    pub start_time: std::time::Instant,
+    /// pdfTeX's `\pdfrandomseed`.
+    pub random_seed: i32,
+    pub randoms: crate::random::Randoms,
+    /// pdfTeX's document-level PDF state (objects, outlines, destinations).
+    pub pdf: crate::pdfext::PdfState,
     /// The token list being built by the current scanner, shown by `runaway` (TeX's temp_head/def_ref/hold_head).
     pub scan_buf: Vec<Token>,
     pub long_help_seen: bool,
@@ -204,6 +232,7 @@ impl Engine {
             cs_names: Vec::new(),
             cs_map: Default::default(),
             prim_names: HashMap::new(),
+            prim_by_name: HashMap::new(),
             no_new_control_sequence: true,
             input: Vec::new(),
             param_stack: Vec::new(),
@@ -240,6 +269,7 @@ impl Engine {
             cur_list: ListState::new(VMODE),
             output_active: false,
             adjust_tail: None,
+            pre_adjust_tail: None,
             last_badness: 0,
             pack_begin_line: 0,
             font_in_short_display: 0,
@@ -247,6 +277,7 @@ impl Engine {
             dead_cycles: 0,
             insert_penalties: 0,
             cur_mark: [None, None, None, None, None],
+            marks: std::collections::BTreeMap::new(),
             hyph: Hyphenator::new(),
             just_box: None,
             selector: TERM_AND_LOG,
@@ -289,6 +320,17 @@ impl Engine {
             align: None,
             help: Vec::new(),
             use_err_help: false,
+            page_disc: Vec::new(),
+            split_disc: Vec::new(),
+            reswitch: false,
+            frozen_primitive: 0,
+            prim_copies: HashMap::new(),
+            etex: false,
+            is_in_csname: false,
+            start_time: std::time::Instant::now(),
+            randoms: crate::random::Randoms::new(0),
+            pdf: crate::pdfext::PdfState::default(),
+            random_seed: (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_micros()).unwrap_or(0) as i32 * 1000) & 0x7FFF_FFFF,
             scan_buf: Vec::new(),
             long_help_seen: false,
             tally: 0,
@@ -299,6 +341,7 @@ impl Engine {
             file_cache: HashMap::new(),
         };
         e.cs_names = Vec::with_capacity(4096);
+        e.cs_names.push(Vec::new()); // id 0: not a control sequence
         for c in 0..256u32 {
             e.cs_names.push(vec![c as u8]);
         }
@@ -369,6 +412,9 @@ impl Engine {
             self.print("inside a group at level ");
             self.print_int((self.cur_level - 1) as i64);
             self.print_char(b')');
+            if self.etex {
+                self.show_save_groups();
+            }
         }
         while let Some(c) = self.cond_stack.pop() {
             self.print_nl("(");
@@ -456,6 +502,7 @@ impl Engine {
         self.eq.meaning[p as usize] = Meaning::Cmd(cmd, chr);
         self.eq.meaning_level[p as usize] = 1;
         self.prim_names.entry((cmd, chr)).or_insert(name);
+        self.prim_by_name.insert(name.as_bytes(), (cmd, chr));
     }
 
     #[inline]
@@ -488,10 +535,17 @@ impl Engine {
 
     pub fn eq_define(&mut self, slot: Slot, v: Value, global: bool) {
         if global {
+            self.assign_trace(slot, "globally changing");
             self.eq.swap(slot, v);
             self.eq.set_level(slot, 1);
+            self.assign_trace(slot, "into");
             return;
         }
+        if self.etex && self.is_reassignment(slot, &v) {
+            self.assign_trace(slot, "reassigning");
+            return;
+        }
+        self.assign_trace(slot, "changing");
         let l = self.eq.level(slot);
         if l == self.cur_level {
             self.eq.swap(slot, v);
@@ -502,6 +556,7 @@ impl Engine {
             }
             self.eq.set_level(slot, self.cur_level);
         }
+        self.assign_trace(slot, "into");
     }
 
     pub fn define_cs(&mut self, cs: u32, m: Meaning, global: bool) {
@@ -510,9 +565,13 @@ impl Engine {
 
     pub fn new_save_level(&mut self, c: u8) {
         self.save_stack.push(SaveEntry::Boundary { group: self.cur_group, saved_level: self.cur_level, line: self.line() });
-        self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line: self.line(), saved: Vec::new() });
-        self.cur_level += 1;
+        let line = self.line();
+        self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line, saved: Vec::new() });
         self.cur_group = c;
+        if self.eq.int[crate::eqtb::int::TRACING_GROUPS] > 0 {
+            self.group_trace(false, c, self.cur_level as i32, line);
+        }
+        self.cur_level += 1;
     }
 
     pub fn save_for_after(&mut self, t: Token) {
@@ -525,8 +584,24 @@ impl Engine {
     /// Returns the group's extra data.
     pub fn unsave(&mut self) -> GroupData {
         let g = self.groups.pop().expect("unsave without group");
+        let code = self.cur_group;
         let mut tokens = Vec::new();
+        let tracing = self.eq.int[crate::eqtb::int::TRACING_RESTORES] > 0;
+        // e-TeX restores registers above 255 together, at the place of the
+        // group's first such save, most recent first.
+        let mut lowest_sparse = None;
+        if self.etex && tracing {
+            for (i, s) in self.save_stack.iter().enumerate().rev() {
+                match s {
+                    SaveEntry::Boundary { .. } => break,
+                    SaveEntry::Restore { slot, .. } if Engine::is_sparse(*slot) => lowest_sparse = Some(i),
+                    _ => {}
+                }
+            }
+        }
+        let mut sparse: Vec<(Slot, bool)> = Vec::new();
         loop {
+            let idx = self.save_stack.len().wrapping_sub(1);
             match self.save_stack.pop() {
                 None => break,
                 Some(SaveEntry::Boundary { group, .. }) => {
@@ -535,16 +610,30 @@ impl Engine {
                 }
                 Some(SaveEntry::InsertToken(t)) => tokens.push(t),
                 Some(SaveEntry::Restore { slot, value, level }) => {
-                    if self.eq.level(slot) == 1 {
-                        // the value was assigned globally: retain it
-                    } else {
+                    let retained = self.eq.level(slot) == 1;
+                    if !retained {
                         self.eq.swap(slot, value);
                         self.eq.set_level(slot, level);
+                    }
+                    if tracing {
+                        if lowest_sparse.is_some() && Engine::is_sparse(slot) {
+                            sparse.push((slot, retained));
+                            if Some(idx) == lowest_sparse {
+                                for (s, r) in std::mem::take(&mut sparse) {
+                                    self.restore_trace(s, if r { "retaining" } else { "restoring" });
+                                }
+                            }
+                        } else {
+                            self.restore_trace(slot, if retained { "retaining" } else { "restoring" });
+                        }
                     }
                 }
             }
         }
         self.cur_level -= 1;
+        if self.eq.int[crate::eqtb::int::TRACING_GROUPS] > 0 {
+            self.group_trace(true, code, self.cur_level as i32, g.line);
+        }
         for t in tokens {
             self.back_token(t);
         }
@@ -564,7 +653,7 @@ impl Engine {
 
     pub fn push_nest(&mut self) {
         let line = self.line();
-        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None };
+        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
         let old = std::mem::replace(&mut self.cur_list, new);
         self.nest.push(old);
     }
@@ -968,8 +1057,11 @@ impl Engine {
     }
 
     pub fn line(&self) -> i32 {
-        for l in self.input.iter().rev() {
+        for (i, l) in self.input.iter().enumerate().rev() {
             if let InputLevel::File(f) = l {
+                if f.terminal && i > 0 {
+                    continue;
+                }
                 return f.line;
             }
         }
@@ -1003,7 +1095,7 @@ impl Engine {
         loop {
             let level = self.input[base].clone();
             let (is_file, bottom_line) = match &level {
-                InputLevel::File(f) => (true, !f.terminal || base == 0),
+                InputLevel::File(f) => (true, (!f.terminal && f.pseudo.is_none()) || base == 0),
                 _ => (false, false),
             };
             if base == top - 1 || bottom_line || nn < ecl {
@@ -1018,7 +1110,15 @@ impl Engine {
                     let l;
                     match &level {
                         InputLevel::File(f) => {
-                            if f.terminal {
+                            if let Some(m) = f.read {
+                                self.print_nl("<read ");
+                                if m == 17 {
+                                    self.print_char(b'*');
+                                } else {
+                                    self.print_int(m as i64);
+                                }
+                                self.print_char(b'>');
+                            } else if f.terminal {
                                 if base == 0 {
                                     self.print_nl("<*>");
                                 } else {
@@ -1070,6 +1170,7 @@ impl Engine {
                                 EVERY_CR_TEXT => self.print_nl("<everycr> "),
                                 MARK_TEXT => self.print_nl("<mark> "),
                                 WRITE_TEXT => self.print_nl("<write> "),
+                                crate::input::EVERY_EOF_TEXT => self.print_nl("<everyeof> "),
                                 _ => self.print_nl("?"),
                             }
                             l = self.tally;

@@ -5,7 +5,8 @@ use crate::node::{Glue, Node};
 use crate::token::{Meaning, TokList, Token};
 use std::rc::Rc;
 
-pub const NUM_REGS: usize = 256;
+/// Registers 0..255 exist in compatibility mode; extended mode has 32768 of each kind.
+pub const NUM_REGS: usize = 32768;
 
 pub mod int {
     pub const PRETOLERANCE: usize = 0;
@@ -63,7 +64,31 @@ pub mod int {
     pub const RIGHT_HYPHEN_MIN: usize = 52;
     pub const HOLDING_INSERTS: usize = 53;
     pub const ERROR_CONTEXT_LINES: usize = 54;
-    pub const COUNT: usize = 55;
+    /// The parameters of Knuth's TeX; the rest exist only in extended mode.
+    pub const TEX_COUNT: usize = 55;
+    pub const PDF_OUTPUT: usize = 55;
+    pub const PDF_COMPRESS_LEVEL: usize = 56;
+    pub const PDF_DECIMAL_DIGITS: usize = 57;
+    pub const PDF_IMAGE_RESOLUTION: usize = 59;
+    pub const PDF_PK_RESOLUTION: usize = 60;
+    pub const PDF_MAJOR_VERSION: usize = 64;
+    pub const PDF_MINOR_VERSION: usize = 65;
+    pub const PDF_OBJCOMPRESSLEVEL: usize = 76;
+    pub const PDF_GEN_TOUNICODE: usize = 80;
+    pub const PDF_DRAFTMODE: usize = 81;
+    pub const PDF_SUPPRESS_WARNING_DUP_DEST: usize = 83;
+    pub const TRACING_ASSIGNS: usize = 92;
+    pub const TRACING_GROUPS: usize = 93;
+    pub const TRACING_IFS: usize = 94;
+    pub const TRACING_SCAN_TOKENS: usize = 95;
+    pub const TRACING_NESTING: usize = 96;
+    pub const PRE_DISPLAY_DIRECTION: usize = 97;
+    pub const LAST_LINE_FIT: usize = 98;
+    pub const SAVING_VDISCARDS: usize = 99;
+    pub const SAVING_HYPH_CODES: usize = 100;
+    pub const IGNORE_PRIMITIVE_ERROR: usize = 101;
+    pub const TEXXET_STATE: usize = 102;
+    pub const COUNT: usize = 103;
     pub const NAMES: [&str; COUNT] = [
         "pretolerance", "tolerance", "linepenalty", "hyphenpenalty", "exhyphenpenalty",
         "clubpenalty", "widowpenalty", "displaywidowpenalty", "brokenpenalty", "binoppenalty",
@@ -75,6 +100,54 @@ pub mod int {
         "uchyph", "outputpenalty", "maxdeadcycles", "hangafter", "floatingpenalty", "globaldefs",
         "fam", "escapechar", "defaulthyphenchar", "defaultskewchar", "endlinechar", "newlinechar",
         "language", "lefthyphenmin", "righthyphenmin", "holdinginserts", "errorcontextlines",
+        "pdfoutput",
+        "pdfcompresslevel",
+        "pdfdecimaldigits",
+        "pdfmovechars",
+        "pdfimageresolution",
+        "pdfpkresolution",
+        "pdfuniqueresname",
+        "pdfoptionalwaysusepdfpagebox",
+        "pdfoptionpdfinclusionerrorlevel",
+        "pdfmajorversion",
+        "pdfminorversion",
+        "pdfforcepagebox",
+        "pdfpagebox",
+        "pdfinclusionerrorlevel",
+        "pdfgamma",
+        "pdfimagegamma",
+        "pdfimagehicolor",
+        "pdfimageapplygamma",
+        "pdfadjustspacing",
+        "pdfprotrudechars",
+        "pdftracingfonts",
+        "pdfobjcompresslevel",
+        "pdfadjustinterwordglue",
+        "pdfprependkern",
+        "pdfappendkern",
+        "pdfgentounicode",
+        "pdfdraftmode",
+        "pdfinclusioncopyfonts",
+        "pdfsuppresswarningdupdest",
+        "pdfsuppresswarningdupmap",
+        "pdfsuppresswarningpagegroup",
+        "pdfinfoomitdate",
+        "pdfsuppressptexinfo",
+        "pdfomitcharset",
+        "pdfomitinfodict",
+        "pdfomitprocset",
+        "pdfptexuseunderscore",
+        "tracingassigns",
+        "tracinggroups",
+        "tracingifs",
+        "tracingscantokens",
+        "tracingnesting",
+        "predisplaydirection",
+        "lastlinefit",
+        "savingvdiscards",
+        "savinghyphcodes",
+        "ignoreprimitiveerror",
+        "TeXXeTstate",
     ];
 }
 
@@ -100,15 +173,29 @@ pub mod dimen {
     pub const H_OFFSET: usize = 18;
     pub const V_OFFSET: usize = 19;
     pub const EMERGENCY_STRETCH: usize = 20;
-    pub const PDF_PAGE_WIDTH: usize = 21;
-    pub const PDF_PAGE_HEIGHT: usize = 22;
-    pub const COUNT: usize = 23;
+    pub const TEX_COUNT: usize = 21;
+    pub const PDF_H_ORIGIN: usize = 21;
+    pub const PDF_V_ORIGIN: usize = 22;
+    pub const PDF_PAGE_WIDTH: usize = 23;
+    pub const PDF_PAGE_HEIGHT: usize = 24;
+    pub const PDF_LINK_MARGIN: usize = 25;
+    pub const PDF_DEST_MARGIN: usize = 26;
+    pub const PDF_THREAD_MARGIN: usize = 27;
+    pub const PDF_FIRST_LINE_HEIGHT: usize = 28;
+    pub const PDF_LAST_LINE_DEPTH: usize = 29;
+    pub const PDF_EACH_LINE_HEIGHT: usize = 30;
+    pub const PDF_EACH_LINE_DEPTH: usize = 31;
+    pub const PDF_IGNORED_DIMEN: usize = 32;
+    pub const PDF_PX_DIMEN: usize = 33;
+    pub const COUNT: usize = 34;
     pub const NAMES: [&str; COUNT] = [
         "parindent", "mathsurround", "lineskiplimit", "hsize", "vsize", "maxdepth",
         "splitmaxdepth", "boxmaxdepth", "hfuzz", "vfuzz", "delimitershortfall",
         "nulldelimiterspace", "scriptspace", "predisplaysize", "displaywidth", "displayindent",
-        "overfullrule", "hangindent", "hoffset", "voffset", "emergencystretch", "pdfpagewidth",
-        "pdfpageheight",
+        "overfullrule", "hangindent", "hoffset", "voffset", "emergencystretch", "pdfhorigin",
+        "pdfvorigin", "pdfpagewidth", "pdfpageheight", "pdflinkmargin", "pdfdestmargin",
+        "pdfthreadmargin", "pdffirstlineheight", "pdflastlinedepth", "pdfeachlineheight",
+        "pdfeachlinedepth", "pdfignoreddimen", "pdfpxdimen",
     ];
 }
 
@@ -150,10 +237,17 @@ pub mod toks {
     pub const EVERY_JOB: usize = 6;
     pub const EVERY_CR: usize = 7;
     pub const ERR_HELP: usize = 8;
-    pub const COUNT: usize = 9;
+    pub const TEX_COUNT: usize = 9;
+    pub const PDF_PAGES_ATTR: usize = 9;
+    pub const PDF_PAGE_ATTR: usize = 10;
+    pub const PDF_PAGE_RESOURCES: usize = 11;
+    pub const PDF_PK_MODE: usize = 12;
+    pub const EVERY_EOF: usize = 13;
+    pub const COUNT: usize = 14;
     pub const NAMES: [&str; COUNT] = [
         "output", "everypar", "everymath", "everydisplay", "everyhbox", "everyvbox", "everyjob",
-        "everycr", "errhelp",
+        "everycr", "errhelp", "pdfpagesattr", "pdfpageattr", "pdfpageresources", "pdfpkmode",
+        "everyeof",
     ];
 }
 
@@ -178,7 +272,14 @@ pub enum Slot {
     /// `fam_fnt` entry: size*16 + family
     Fam(usize),
     ParShape,
+    /// e-TeX's \interlinepenalties and friends, indexed by `INTER_LINE_PENALTIES` etc.
+    EtexPen(u8),
 }
+
+pub const INTER_LINE_PENALTIES: usize = 0;
+pub const CLUB_PENALTIES: usize = 1;
+pub const WIDOW_PENALTIES: usize = 2;
+pub const DISPLAY_WIDOW_PENALTIES: usize = 3;
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -188,6 +289,8 @@ pub enum Value {
     Toks(Option<TokList>),
     Box(Option<Box<Node>>),
     Shape(Option<Rc<Vec<(Scaled, Scaled)>>>),
+    /// A penalties array: element 0 is the count n, then n values.
+    Pens(Option<Rc<Vec<i32>>>),
 }
 
 #[derive(Clone, Debug)]
@@ -220,6 +323,8 @@ pub struct Eqtb {
     pub fam_level: Vec<u16>,
     pub par_shape: Option<Rc<Vec<(Scaled, Scaled)>>>,
     pub par_shape_level: u16,
+    pub etex_pens: [Option<Rc<Vec<i32>>>; 4],
+    pub etex_pens_level: [u16; 4],
 }
 
 impl Eqtb {
@@ -263,6 +368,10 @@ impl Eqtb {
         int[int::ESCAPE_CHAR] = b'\\' as i32;
         int[int::END_LINE_CHAR] = b'\r' as i32;
         let n_int = int.len();
+        let mut dimens = vec![0; dimen::COUNT + NUM_REGS];
+        for d in [dimen::PDF_IGNORED_DIMEN, dimen::PDF_EACH_LINE_HEIGHT, dimen::PDF_EACH_LINE_DEPTH, dimen::PDF_FIRST_LINE_HEIGHT, dimen::PDF_LAST_LINE_DEPTH] {
+            dimens[d] = -65536000;
+        }
         let n_dimen = dimen::COUNT + NUM_REGS;
         let n_glue = glue::COUNT + 2 * NUM_REGS;
         let n_toks = toks::COUNT + NUM_REGS;
@@ -271,7 +380,7 @@ impl Eqtb {
             meaning_level: Vec::new(),
             int,
             int_level: vec![1; n_int],
-            dimen: vec![0; n_dimen],
+            dimen: dimens,
             dimen_level: vec![1; n_dimen],
             glue: vec![Glue::ZERO; n_glue],
             glue_level: vec![1; n_glue],
@@ -287,6 +396,8 @@ impl Eqtb {
             fam_level: vec![1; 48],
             par_shape: None,
             par_shape_level: 1,
+            etex_pens: [None, None, None, None],
+            etex_pens_level: [1; 4],
         }
     }
 
@@ -302,6 +413,7 @@ impl Eqtb {
             Slot::CurFont => self.cur_font_level,
             Slot::Fam(i) => self.fam_level[i],
             Slot::ParShape => self.par_shape_level,
+            Slot::EtexPen(i) => self.etex_pens_level[i as usize],
         }
     }
     pub fn set_level(&mut self, s: Slot, l: u16) {
@@ -316,6 +428,7 @@ impl Eqtb {
             Slot::CurFont => self.cur_font_level = l,
             Slot::Fam(i) => self.fam_level[i] = l,
             Slot::ParShape => self.par_shape_level = l,
+            Slot::EtexPen(i) => self.etex_pens_level[i as usize] = l,
         }
     }
     /// Replaces the value in `s`, returning the old one.
@@ -331,6 +444,7 @@ impl Eqtb {
             (Slot::CurFont, Value::Int(x)) => Value::Int(std::mem::replace(&mut self.cur_font, x as usize) as i32),
             (Slot::Fam(i), Value::Int(x)) => Value::Int(std::mem::replace(&mut self.fam[i], x as usize) as i32),
             (Slot::ParShape, Value::Shape(sh)) => Value::Shape(std::mem::replace(&mut self.par_shape, sh)),
+            (Slot::EtexPen(i), Value::Pens(p)) => Value::Pens(std::mem::replace(&mut self.etex_pens[i as usize], p)),
             (s, v) => panic!("eqtb type mismatch: {s:?} {v:?}"),
         }
     }

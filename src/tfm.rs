@@ -66,7 +66,21 @@ pub struct Font {
     /// name of the control sequence last used to define it (for `\showbox`).
     pub id_cs: u32,
     pub used: bool,
+    /// pdfTeX's per-character codes (\lpcode, \rpcode, \efcode, \knbscode,
+    /// \stbscode, \shbscode, \knbccode, \knaccode), indexed by `PDF_CODE_*`.
+    pub pdf_codes: [Option<Box<[i32; 256]>>; 8],
+    /// A \letterspacefont: the font whose glyphs are drawn, shifted right by the amount.
+    pub letterspace: Option<(usize, Scaled)>,
 }
+
+pub const LP_CODE: usize = 0;
+pub const RP_CODE: usize = 1;
+pub const EF_CODE: usize = 2;
+pub const KN_BS_CODE: usize = 3;
+pub const ST_BS_CODE: usize = 4;
+pub const SH_BS_CODE: usize = 5;
+pub const KN_BC_CODE: usize = 6;
+pub const KN_AC_CODE: usize = 7;
 
 impl Font {
     pub fn null_font() -> Font {
@@ -94,6 +108,8 @@ impl Font {
             false_bchar: NON_CHAR,
             id_cs: 0,
             used: false,
+            pdf_codes: Default::default(),
+            letterspace: None,
         }
     }
 
@@ -124,6 +140,72 @@ impl Font {
     #[inline]
     pub fn char_italic(&self, c: u16) -> Scaled {
         self.italic[self.char_info(c).italic_index as usize]
+    }
+    /// Maps a pdfTeX `assign_font_int` code (2..11, minus 5 and 6) to a `pdf_codes` index.
+    pub fn pdf_code_index(n: u32) -> Option<usize> {
+        Some(match n {
+            2 => LP_CODE,
+            3 => RP_CODE,
+            4 => EF_CODE,
+            7 => KN_BS_CODE,
+            8 => ST_BS_CODE,
+            9 => SH_BS_CODE,
+            10 => KN_BC_CODE,
+            11 => KN_AC_CODE,
+            _ => return None,
+        })
+    }
+    pub fn get_pdf_code(&self, k: usize, c: usize) -> i32 {
+        match &self.pdf_codes[k] {
+            Some(a) => a[c & 255],
+            None if k == EF_CODE => 1000,
+            None => 0,
+        }
+    }
+    pub fn set_pdf_code(&mut self, k: usize, c: usize, v: i32) {
+        let (lo, def) = if k == EF_CODE { (0, 1000) } else { (-1000, 0) };
+        let a = self.pdf_codes[k].get_or_insert_with(|| Box::new([def; 256]));
+        a[c & 255] = v.clamp(lo, 1000);
+    }
+    /// pdfTeX's `get_tag_code`.
+    pub fn get_tag_code(&self, c: u16) -> i32 {
+        if !self.char_exists(c) {
+            return -1;
+        }
+        match self.char_info(c).tag {
+            LIG_TAG => 1,
+            LIST_TAG => 2,
+            EXT_TAG => 4,
+            _ => 0,
+        }
+    }
+    /// pdfTeX's `set_tag_code`: a negative value removes the given tags.
+    pub fn set_tag_code(&mut self, c: u16, i: i32) {
+        if !self.char_exists(c) {
+            return;
+        }
+        let fixed = i.clamp(-7, 0).abs();
+        let idx = (c - self.bc) as usize;
+        let t = self.info[idx].tag;
+        if (fixed & 4 != 0 && t == EXT_TAG) || (fixed & 2 != 0 && t == LIST_TAG) || (fixed & 1 != 0 && t == LIG_TAG) {
+            self.info[idx].tag = NO_TAG;
+        }
+    }
+    /// pdfTeX's `test_no_ligatures`.
+    pub fn test_no_ligatures(&self) -> i32 {
+        if self.info.iter().any(|ci| ci.exists() && ci.tag & 1 == 1) {
+            0
+        } else {
+            1
+        }
+    }
+    /// pdfTeX's `set_no_ligatures`.
+    pub fn set_no_ligatures(&mut self) {
+        for ci in self.info.iter_mut() {
+            if ci.exists() && ci.tag == LIG_TAG {
+                ci.tag = NO_TAG;
+            }
+        }
     }
     pub fn param(&self, k: usize) -> Scaled {
         self.params.get(k).copied().unwrap_or(0)
@@ -336,6 +418,8 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
         false_bchar: bchar,
         id_cs: 0,
         used: false,
+            pdf_codes: Default::default(),
+            letterspace: None,
     };
     if bchar <= font.ec && bchar >= font.bc && font.char_exists(bchar) {
         font.false_bchar = NON_CHAR;

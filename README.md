@@ -4,7 +4,7 @@ A TeX engine written in Rust. The goal is a fast, standalone engine that runs re
 
 InstanTeX is a faithful port of Knuth's `tex.web`, not a reimplementation of LaTeX on a new model. Compatibility comes first: if TeX prints it in the log, InstanTeX should print it the same way.
 
-## Status: milestone 2, math and alignments
+## Status: milestone 3, e-TeX and pdfTeX extensions
 
 What works today:
 
@@ -16,12 +16,16 @@ What works today:
 - math mode: all of TeX's appendix G (fractions, radicals, accents, limits, sub/superscripts, `\left`/`\right`, `\mathchoice`, displays with `\eqno`/`\leqno`), so plain's `\matrix`, `\pmatrix`, `\cases` and `\eqalignno` work
 - alignments: `\halign` and `\valign` with spans, `\omit`, `\noalign`, periodic preambles and display alignments
 - a PDF writer that embeds Type 1 fonts (via `pdftex.map`) and renders pages in parallel
+- e-TeX's extended mode (`--etex`): `\numexpr` and friends, `\protected`, `\unless`, `\ifdefined`/`\ifcsname`, `\scantokens`/`\everyeof`, `\readline`, `\middle`, `\marks` classes, registers up to 32767, `\interlinepenalties` and the other penalty arrays, `\lastlinefit`, `\pagediscards`/`\splitdiscards`, `\showgroups`/`\showtokens`/`\showifs` and `\tracinggroups`/`\tracingifs`/`\tracingassigns`
+- pdfTeX's primitives: `\pdfliteral`, `\pdfcolorstack`, `\pdfobj`, `\pdfxform`, `\pdfximage` (PNG and JPEG), `\pdfannot`, links, `\pdfdest`, `\pdfoutline`, `\pdfinfo`/`\pdfcatalog`, `\pdfstrcmp`, `\pdfmdfivesum`, random numbers, `\pdfprimitive`, `\letterspacefont` and the per-character font codes
+- LaTeX: `latex.ltx` loads with a log identical to pdfTeX's, and simple articles (sections, `amsmath`, lists, tables, cross references) typeset
 
 Not done yet:
 
-- `\read`, font re-encoding (`.enc`), font subsetting
-- e-TeX and pdfTeX extensions, which LaTeX needs; the next milestone
-- format dumping and incremental recompilation
+- format dumping (`\dump`), so LaTeX reloads its format on every run (about 8 seconds)
+- font re-encoding (`.enc`), font subsetting, PK bitmap fonts, PDF image inclusion
+- TeX--XeT (`\beginL` and friends) and `\savinghyphcodes`
+- incremental recompilation
 
 ## Correctness
 
@@ -40,10 +44,14 @@ Not done yet:
 | `alignerr` | error recovery in alignments |
 | `errors` | about 60 error paths with TeX's help texts, runaway arguments, `\errmessage`/`\errhelp` |
 | `pageerr` | page builder, `\vsplit` and output routine errors |
+| `restores` | `\tracingrestores` for every kind of equivalent |
+
+The `etex-*` tests compare against `pdftex -ini -etex` (with `ETEX=1`, as `tests/golden/run.sh` does): `etex-expr`, `etex-groups`, `etex-ifs`, `etex-scan` (`\scantokens`, `\everyeof`, penalty arrays, font codes), `etex-prim` (`\pdfprimitive`), `etex-middle`, `etex-discards`, `etex-fonts` (`\letterspacefont`, `\pdfcopyfont`), `etex-assigns` (`\tracingassigns`) and `etex-lastlinefit`. Every other test also runs in extended mode and must match there too.
 
 ```sh
 cargo build --release
-for t in story paras pages gpl macros math align matherr alignerr errors pageerr; do tests/golden/compare.sh $t; done
+tests/golden/run.sh
+tests/latex/format.sh   # LaTeX's format build, compared with pdftex's log up to \dump
 ```
 
 ## Speed
@@ -61,10 +69,10 @@ These numbers come from a noisy 4-core cloud machine. InstanTeX does not use a f
 ## Usage
 
 ```sh
-instantex [--ini] [--no-pdf] [--quiet] FILE
+instantex [--ini] [--etex] [--jobname NAME] [--no-pdf] [--quiet] FILE
 ```
 
-This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
+This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
 
 ## Layout
 

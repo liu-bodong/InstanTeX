@@ -30,6 +30,9 @@ impl Engine {
             }
         }
         self.scanner_status = save;
+        if self.eq.int[int::TRACING_IFS] > 0 {
+            self.show_cur_cmd_chr();
+        }
     }
 
     pub fn push_cond(&mut self) {
@@ -75,10 +78,14 @@ impl Engine {
     }
 
     pub fn conditional(&mut self) {
+        if self.eq.int[int::TRACING_IFS] > 0 && self.eq.int[int::TRACING_COMMANDS] <= 1 {
+            self.show_cur_cmd_chr();
+        }
         self.push_cond();
         let save = self.cond_stack.len();
-        let this_if = self.cur_chr;
-        let b: bool;
+        let is_unless = self.cur_chr >= UNLESS_CODE;
+        let this_if = self.cur_chr % UNLESS_CODE;
+        let mut b: bool;
         match this_if {
             IF_CHAR_CODE | IF_CAT_CODE => {
                 self.get_x_token_or_active_char();
@@ -152,7 +159,7 @@ impl Engine {
                     self.cur_chr == q
                 } else {
                     match (&qm, &self.cur_mac) {
-                        (Some(a), Some(c)) => std::rc::Rc::ptr_eq(a, c) || a.toks == c.toks,
+                        (Some(a), Some(c)) => std::rc::Rc::ptr_eq(a, c) || (a.toks == c.toks && a.protected == c.protected),
                         _ => false,
                     }
                 };
@@ -161,6 +168,63 @@ impl Engine {
             IF_EOF_CODE => {
                 self.scan_four_bit_int();
                 b = !self.read_open[self.cur_val as usize];
+            }
+            IF_DEF_CODE => {
+                let save_ss = self.scanner_status;
+                self.scanner_status = NORMAL;
+                self.get_next();
+                b = self.cur_cmd != UNDEFINED_CS;
+                self.scanner_status = save_ss;
+            }
+            IF_CS_CODE => {
+                let e = self.is_in_csname;
+                self.is_in_csname = true;
+                let name = self.scan_cs_name_chars();
+                let cs = self.lookup_cs_name(&name);
+                b = match cs {
+                    Some(cs) => !matches!(self.eq.meaning[cs as usize], Meaning::Undefined),
+                    None => false,
+                };
+                self.is_in_csname = e;
+            }
+            IF_FONT_CHAR_CODE => {
+                self.scan_font_ident();
+                let n = self.cur_val as usize;
+                self.scan_char_num();
+                let f = &self.fonts[n];
+                b = (f.bc as i32) <= self.cur_val && (f.ec as i32) >= self.cur_val && f.char_exists(self.cur_val as u16);
+            }
+            IF_IN_CSNAME_CODE => b = self.is_in_csname,
+            IF_PDFPRIMITIVE_CODE => b = self.if_pdfprimitive(),
+            IF_PDFABS_NUM_CODE | IF_PDFABS_DIM_CODE => {
+                if this_if == IF_PDFABS_NUM_CODE {
+                    self.scan_int();
+                } else {
+                    self.scan_normal_dimen();
+                }
+                let n = self.cur_val.wrapping_abs();
+                self.get_nonblank_noncall();
+                let r = match self.cur_tok {
+                    Token::Char(OTHER_CHAR, c) if (b'<' as u32..=b'>' as u32).contains(&c) => c as u8,
+                    _ => {
+                        self.print_err("Missing = inserted for ");
+                        self.print_cmd_chr(IF_TEST, this_if);
+                        self.help(&[r#"I was expecting to see `<', `=', or `>'. Didn't."#]);
+                        self.back_error();
+                        b'='
+                    }
+                };
+                if this_if == IF_PDFABS_NUM_CODE {
+                    self.scan_int();
+                } else {
+                    self.scan_normal_dimen();
+                }
+                let v = self.cur_val.wrapping_abs();
+                b = match r {
+                    b'<' => n < v,
+                    b'=' => n == v,
+                    _ => n > v,
+                };
             }
             IF_TRUE_CODE => b = true,
             IF_FALSE_CODE => b = false,
@@ -193,6 +257,9 @@ impl Engine {
                 return;
             }
             _ => b = false,
+        }
+        if is_unless {
+            b = !b;
         }
         if self.eq.int[int::TRACING_COMMANDS] > 1 {
             let old = self.begin_diagnostic();

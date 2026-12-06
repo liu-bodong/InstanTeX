@@ -387,6 +387,7 @@ impl Engine {
     /// TeX's `mlist_to_hlist` (§726).
     pub fn mlist_to_hlist(&mut self, mut list: Vec<Node>, style: u8, penalties: bool) -> Vec<Node> {
         let saved_adjust = self.adjust_tail.take();
+        let saved_pre = self.pre_adjust_tail.take();
         let mut m = self.new_m(style);
         let mut q = 0usize;
         let mut r: Option<usize> = None;
@@ -545,6 +546,12 @@ impl Engine {
                 Node::Noad(n) => n.kind,
                 _ => FRACTION_NOAD,
             };
+            if r_type == RIGHT_NOAD {
+                // e-TeX: a \middle delimiter starts a new subformula
+                r_type = LEFT_NOAD;
+                m.style = style;
+                self.set_size(&mut m);
+            }
             q += 1;
         }
         if r_type == BIN_NOAD {
@@ -569,6 +576,7 @@ impl Engine {
         for (i, item) in list.into_iter().enumerate() {
             let mut t = ORD_NOAD;
             let mut pen = INF_PENALTY;
+            let mut is_right = false;
             let hl: Vec<Node>;
             match item {
                 Node::Noad(mut no) => {
@@ -582,7 +590,10 @@ impl Engine {
                             t = REL_NOAD;
                             pen = self.eq.int[int::REL_PENALTY];
                         }
-                        LEFT_NOAD | RIGHT_NOAD => t = self.make_left_right(&mut no, style, max_d, max_h),
+                        LEFT_NOAD | RIGHT_NOAD => {
+                            is_right = no.kind == RIGHT_NOAD;
+                            t = self.make_left_right(&mut no, style, max_d, max_h)
+                        }
                         _ => {}
                     }
                     hl = std::mem::take(&mut no.new_hlist);
@@ -647,9 +658,10 @@ impl Engine {
                     out.push(Node::Penalty(pen));
                 }
             }
-            r_type = t;
+            r_type = if is_right { OPEN_NOAD } else { t };
         }
         self.adjust_tail = saved_adjust;
+        self.pre_adjust_tail = saved_pre;
         out
     }
 
@@ -1135,7 +1147,7 @@ impl Engine {
             self.pop_nest();
             w = -MAX_DIMEN;
         } else {
-            self.line_break(self.eq.int[int::DISPLAY_WIDOW_PENALTY]);
+            self.line_break(true);
             w = self.display_line_width();
         }
         // §1149
@@ -1184,6 +1196,7 @@ impl Engine {
                 Node::HList(x) | Node::VList(x) => (x.width, true),
                 Node::Rule { width, .. } => (*width, true),
                 Node::Kern { width, .. } | Node::Math { width, .. } => (*width, false),
+                Node::Whatsit(w) => (w.ref_dims().map_or(0, |d| d.0), false),
                 Node::Glue { glue: g, subtype, .. } => {
                     if b.glue_sign == STRETCHING {
                         if b.glue_order == g.stretch_order && g.stretch != 0 {
@@ -1489,13 +1502,15 @@ impl Engine {
                 None => q = vec![Node::Fraction(f)],
                 Some(p) => {
                     let Field::SubMlist(mut num) = std::mem::take(&mut f.numerator) else { unreachable!() };
-                    if !matches!(num.first(), Some(Node::Noad(n)) if n.kind == LEFT_NOAD) {
+                    if !matches!(num.first(), Some(Node::Noad(n)) if n.kind == LEFT_NOAD) || self.cur_list.delim_ptr.is_none() {
                         self.confusion("right");
                         return Vec::new();
                     }
-                    let left = num.remove(0);
-                    f.numerator = Field::SubMlist(num);
-                    q = vec![left, Node::Fraction(f), p];
+                    // e-TeX: the fraction takes what follows the most recent \left or \middle
+                    let d = self.cur_list.delim_ptr.unwrap() + 1;
+                    let rest = num.split_off(d.min(num.len()));
+                    f.numerator = Field::SubMlist(rest);
+                    q = num.into_iter().chain([Node::Fraction(f), p]).collect();
                 }
             }
         } else {
@@ -1510,12 +1525,17 @@ impl Engine {
 
     fn math_left_right(&mut self) {
         let t = self.cur_chr as u8;
-        if t == RIGHT_NOAD && self.cur_group != MATH_LEFT_GROUP {
+        if t != LEFT_NOAD && self.cur_group != MATH_LEFT_GROUP {
             if self.cur_group == MATH_SHIFT_GROUP {
                 self.scan_delimiter(false);
                 self.print_err("Extra ");
-                self.print_esc("right");
-                self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                if t == MIDDLE_NOAD {
+                    self.print_esc("middle");
+                    self.help(&["I'm ignoring a \\middle that had no matching \\left."]);
+                } else {
+                    self.print_esc("right");
+                    self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                }
                 self.error();
             } else {
                 self.off_save();
@@ -1523,9 +1543,21 @@ impl Engine {
         } else {
             let mut p = Noad::new(t);
             p.delim = self.scan_delimiter(false);
+            if t == MIDDLE_NOAD {
+                p.kind = RIGHT_NOAD;
+                p.subtype = MIDDLE_NOAD;
+            }
             if t == LEFT_NOAD {
                 self.push_math(MATH_LEFT_GROUP);
                 self.cur_list.list.push(Node::Noad(Box::new(p)));
+                self.cur_list.delim_ptr = Some(0);
+            } else if t == MIDDLE_NOAD {
+                let q = self.fin_mlist(Some(Node::Noad(Box::new(p))));
+                self.unsave();
+                self.push_math(MATH_LEFT_GROUP);
+                let d = q.len() - 1;
+                self.cur_list.list = q;
+                self.cur_list.delim_ptr = Some(d);
             } else {
                 let q = self.fin_mlist(Some(Node::Noad(Box::new(p))));
                 self.unsave();
@@ -1587,7 +1619,9 @@ impl Engine {
         if self.mode() == -m {
             self.check_dollar_follows();
             let hl = self.mlist_to_hlist(p, TEXT_STYLE, false);
-            a = Some(self.hpack(hl, 0, ADDITIONAL));
+            let mut ab = self.hpack(hl, 0, ADDITIONAL);
+            ab.lr = DLIST;
+            a = Some(ab);
             let g = self.unsave();
             if g.saved.first() == Some(&1) {
                 l = true;
@@ -1620,8 +1654,10 @@ impl Engine {
     fn finish_displayed_math(&mut self, p: Vec<Node>, mut a: Option<BoxNode>, l: bool, danger: bool) {
         let hl = self.mlist_to_hlist(p, DISPLAY_STYLE, false);
         self.adjust_tail = Some(Vec::new());
+        self.pre_adjust_tail = Some(Vec::new());
         let mut b = self.hpack(hl, 0, ADDITIONAL);
         let t = self.adjust_tail.take().unwrap_or_default();
+        let pre_t = self.pre_adjust_tail.take().unwrap_or_default();
         let mut w = b.width;
         let z = self.eq.dimen[dimen::DISPLAY_WIDTH];
         let s = self.eq.dimen[dimen::DISPLAY_INDENT];
@@ -1643,6 +1679,7 @@ impl Engine {
             w = b.width;
         }
         // §1202
+        b.lr = DLIST;
         let mut d = half(z - w);
         if e > 0 && d < 2 * e {
             d = half(z - w - e);
@@ -1690,6 +1727,7 @@ impl Engine {
             }
         }
         self.cur_list.list.extend(t);
+        self.cur_list.list.extend(pre_t);
         self.tail_append(Node::Penalty(self.eq.int[int::POST_DISPLAY_PENALTY]));
         if g2 > 0 {
             self.tail_append(Node::new_param_glue(self.eq.glue[g2], g2));

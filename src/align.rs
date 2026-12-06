@@ -39,6 +39,8 @@ pub struct AlignState {
     pub cur_loop: Option<usize>,
     /// Material migrating out of the current row (TeX's cur_head..cur_tail).
     pub adjust: Vec<Node>,
+    /// pdfTeX's pre-adjustment material of the current row (cur_pre_head..cur_pre_tail).
+    pub pre_adjust: Vec<Node>,
 }
 
 fn glue_node(g: Glue) -> Node {
@@ -205,7 +207,7 @@ pub fn init_align(e: &mut Engine) {
 pub fn align_peek(e: &mut Engine) {
     loop {
         e.align_state = 1_000_000;
-        e.get_nonblank_noncall();
+        e.get_nonblank_x_or_protected();
         if e.stop_requested {
             return;
         }
@@ -240,6 +242,7 @@ fn init_row(e: &mut Engine) {
     e.tail_append(glue_node(g));
     e.al().cur_align = Some(0);
     e.al().adjust.clear();
+    e.al().pre_adjust.clear();
     init_span(e, 0);
 }
 
@@ -328,10 +331,12 @@ fn fin_col(e: &mut Engine) -> bool {
         let (mut u, w);
         if e.mode() == -HMODE {
             e.adjust_tail = Some(std::mem::take(&mut e.al().adjust));
+            e.pre_adjust_tail = Some(std::mem::take(&mut e.al().pre_adjust));
             u = e.hpack(list, 0, ADDITIONAL);
             w = u.width;
             let adj = e.adjust_tail.take().unwrap_or_default();
             e.al().adjust = adj;
+            e.al().pre_adjust = e.pre_adjust_tail.take().unwrap_or_default();
         } else {
             u = e.vpackage(list, 0, ADDITIONAL, 0);
             w = u.height;
@@ -376,7 +381,7 @@ fn fin_col(e: &mut Engine) -> bool {
         init_span(e, p);
     }
     e.align_state = 1_000_000;
-    e.get_nonblank_noncall();
+    e.get_nonblank_x_or_protected();
     e.al().cur_align = Some(p);
     init_col(e);
     false
@@ -388,6 +393,8 @@ fn fin_row(e: &mut Engine) {
     if e.mode() == -HMODE {
         let p = e.hpack(list, 0, ADDITIONAL);
         e.pop_nest();
+        let pre = std::mem::take(&mut e.al().pre_adjust);
+        e.cur_list.list.extend(pre);
         e.append_to_vlist(Node::Unset(Box::new(Unset { b: p, ..Unset::default() })));
         let adj = std::mem::take(&mut e.al().adjust);
         e.cur_list.list.extend(adj);
@@ -446,7 +453,8 @@ fn fin_align(e: &mut Engine) {
     }
     let g = e.unsave();
     let (spec, dim) = (g.saved[1] as u8, g.saved[2]);
-    let o = if e.nest.last().map(|n| n.mode) == Some(MMODE) { e.eq.dimen[dimen::DISPLAY_INDENT] } else { 0 };
+    let in_display = e.nest.last().map(|n| n.mode) == Some(MMODE);
+    let o = if in_display { e.eq.dimen[dimen::DISPLAY_INDENT] } else { 0 };
     // §801: column widths
     let mut a = e.align.take().unwrap();
     let nrec = a.records.len();
@@ -513,7 +521,7 @@ fn fin_align(e: &mut Engine) {
     let mut out = Vec::with_capacity(list.len());
     for q in list {
         match q {
-            Node::Unset(row) => out.push(set_row(&p, *row, o, valign)),
+            Node::Unset(row) => out.push(set_row(&p, *row, o, valign, in_display)),
             Node::Rule { mut width, mut height, mut depth } => {
                 // §806
                 if width == NULL_FLAG {
@@ -571,10 +579,13 @@ fn fin_align(e: &mut Engine) {
 }
 
 /// §807–§810: turns an unset row into a box whose columns line up with `p`.
-fn set_row(p: &BoxNode, row: Unset, o: Scaled, valign: bool) -> Node {
+fn set_row(p: &BoxNode, row: Unset, o: Scaled, valign: bool, in_display: bool) -> Node {
     let mut q = row.b;
     if !valign {
         q.width = p.width;
+        if in_display {
+            q.lr = DLIST;
+        }
     } else {
         q.height = p.height;
     }

@@ -75,7 +75,7 @@ impl Engine {
         self.error();
     }
 
-    fn scan_optional_space(&mut self) {
+    pub(crate) fn scan_optional_space(&mut self) {
         self.get_x_token();
         if self.cur_cmd != SPACER {
             self.back_input();
@@ -102,6 +102,9 @@ impl Engine {
         self.radix = 0;
         let mut ok_so_far = true;
         let negative = self.get_nonblank_nonsign();
+        while self.frozen_primitive != 0 && self.cur_tok == Token::Cs(self.frozen_primitive) {
+            self.reset_cur_tok_for_prim();
+        }
         if self.cur_tok == other(b'`') {
             self.get_token();
             let v: u32 = match self.cur_tok {
@@ -182,6 +185,9 @@ impl Engine {
     /// TeX's `scan_something_internal` (§413). Results go to `cur_val`
     /// (`cur_glue` for glue, `cur_toks` for token lists).
     pub fn scan_something_internal(&mut self, level: u8, negative: bool) {
+        while self.cur_cmd == IGNORE_SPACES && self.cur_chr == 1 {
+            self.reset_cur_tok_for_prim();
+        }
         let m = self.cur_chr;
         match self.cur_cmd {
             DEF_CODE => {
@@ -262,7 +268,11 @@ impl Engine {
                 self.cur_val_level = INT_VAL;
             }
             SET_PAGE_INT => {
-                self.cur_val = if m == 0 { self.dead_cycles } else { self.insert_penalties };
+                self.cur_val = match m {
+                    0 => self.dead_cycles,
+                    2 => self.interaction as i32,
+                    _ => self.insert_penalties,
+                };
                 self.cur_val_level = INT_VAL;
             }
             SET_PAGE_DIMEN => {
@@ -276,6 +286,15 @@ impl Engine {
                     self.page.so_far[m as usize]
                 };
                 self.cur_val_level = DIMEN_VAL;
+            }
+            SET_SHAPE if m > 0 => {
+                // e-TeX: fetch a penalties array element
+                self.scan_int();
+                self.cur_val = match &self.eq.etex_pens[m as usize - 1] {
+                    Some(q) if self.cur_val >= 0 => q[self.cur_val.min(q[0]) as usize],
+                    _ => 0,
+                };
+                self.cur_val_level = INT_VAL;
             }
             SET_SHAPE => {
                 self.cur_val = self.eq.par_shape.as_ref().map_or(0, |s| s.len() as i32);
@@ -307,7 +326,19 @@ impl Engine {
             ASSIGN_FONT_INT => {
                 self.scan_font_ident();
                 let f = self.cur_val as usize;
-                self.cur_val = if m == 0 { self.fonts[f].hyphen_char } else { self.fonts[f].skew_char };
+                self.cur_val = match m {
+                    0 => self.fonts[f].hyphen_char,
+                    1 => self.fonts[f].skew_char,
+                    6 => self.fonts[f].test_no_ligatures(),
+                    _ => {
+                        self.scan_char_num();
+                        let c = self.cur_val as usize;
+                        match crate::tfm::Font::pdf_code_index(m) {
+                            Some(k) => self.fonts[f].get_pdf_code(k, c),
+                            None => self.fonts[f].get_tag_code(c as u16),
+                        }
+                    }
+                };
                 self.cur_val_level = INT_VAL;
             }
             REGISTER => {
@@ -323,13 +354,32 @@ impl Engine {
             }
             LAST_ITEM => {
                 if m >= INPUT_LINE_NO_CODE {
-                    self.cur_val = if m == INPUT_LINE_NO_CODE { self.line() } else { self.last_badness };
-                    self.cur_val_level = INT_VAL;
+                    if m >= ETEX_GLUE {
+                        self.fetch_etex_glue_item(m);
+                    } else if m >= ETEX_DIM {
+                        self.cur_val = self.fetch_etex_dimen(m);
+                        self.cur_val_level = DIMEN_VAL;
+                    } else {
+                        self.cur_val = match m {
+                            INPUT_LINE_NO_CODE => self.line(),
+                            BADNESS_CODE => self.last_badness,
+                            _ => self.fetch_etex_int(m),
+                        };
+                        self.cur_val_level = INT_VAL;
+                    }
                 } else {
                     self.cur_val = 0;
                     self.cur_glue = Glue::ZERO;
-                    self.cur_val_level = m as u8;
-                    if let Some(t) = self.cur_list.list.last() {
+                    let tail = self.cur_list.list.last();
+                    if m == LAST_NODE_TYPE_CODE {
+                        self.cur_val_level = INT_VAL;
+                        if tail.is_none() || self.mode() == 0 {
+                            self.cur_val = -1;
+                        }
+                    } else {
+                        self.cur_val_level = m as u8;
+                    }
+                    if let Some(t) = tail {
                         if self.mode() != 0 {
                             match (m, t) {
                                 (0, Node::Penalty(p)) => self.cur_val = *p,
@@ -340,6 +390,11 @@ impl Engine {
                                         self.cur_val_level = MU_VAL;
                                     }
                                 }
+                                (LAST_NODE_TYPE_CODE, t) => {
+                                    if let Some(ty) = t.tex_type() {
+                                        self.cur_val = if ty <= 13 { ty as i32 + 1 } else { 15 };
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -347,6 +402,7 @@ impl Engine {
                         match m {
                             0 => self.cur_val = self.page.last_penalty,
                             1 => self.cur_val = self.page.last_kern,
+                            LAST_NODE_TYPE_CODE => self.cur_val = self.page.last_node_type,
                             _ => {
                                 if let Some(g) = self.page.last_glue {
                                     self.cur_glue = g;
@@ -553,13 +609,18 @@ impl Engine {
                     Some((1238, 1157))
                 } else if self.scan_keyword("cc") {
                     Some((14856, 1157))
+                } else if self.etex && self.scan_keyword("nd") {
+                    Some((685, 642))
+                } else if self.etex && self.scan_keyword("nc") {
+                    Some((1370, 107))
                 } else if self.scan_keyword("sp") {
                     // done: no fraction
                     self.scan_optional_space();
                     break 'attach_sign;
                 } else {
                     self.print_err("Illegal unit of measure (");
-                    self.help(&[r#"Dimensions can be in units of em, ex, in, pt, pc,"#, r#"cm, mm, dd, cc, bp, or sp; but yours is a new one!"#, r#"I'll assume that you meant to say pt, for printer's points."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
+                    let units = if self.etex { "cm, mm, dd, cc, nd, nc, bp, or sp; but yours is a new one!" } else { "cm, mm, dd, cc, bp, or sp; but yours is a new one!" };
+                    self.help(&[r#"Dimensions can be in units of em, ex, in, pt, pc,"#, units, r#"I'll assume that you meant to say pt, for printer's points."#, r#"To recover gracefully from this error, it's best to"#, r#"delete the erroneous units; e.g., type `2' to delete"#, r#"two letters. (See Chapter 27 of The TeXbook.)"#]);
                     self.print("pt inserted)");
                     self.error();
                     None
@@ -662,6 +723,7 @@ impl Engine {
         if self.cur_val < 0 || self.cur_val > max {
             self.print_err(msg);
             let h: &[&str] = match msg {
+                "Bad register code" if max > 255 => &["A register number must be between 0 and 32767.", "I changed this one to zero."],
                 "Bad register code" => &["A register number must be between 0 and 255.", "I changed this one to zero."],
                 "Bad character code" => &["A character number must be between 0 and 255.", "I changed this one to zero."],
                 "Bad mathchar" => &["A mathchar number must be between 0 and 32767.", "I changed this one to zero."],
@@ -681,7 +743,8 @@ impl Engine {
         self.scan_limited_int(255, "Bad register code");
     }
     pub fn scan_register_num(&mut self) {
-        self.scan_limited_int(eqtb::NUM_REGS as i32 - 1, "Bad register code");
+        let max = if self.etex { eqtb::NUM_REGS as i32 - 1 } else { 255 };
+        self.scan_limited_int(max, "Bad register code");
     }
     pub fn scan_char_num(&mut self) {
         self.scan_limited_int(255, "Bad character code");

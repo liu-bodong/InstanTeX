@@ -1,0 +1,34 @@
+\tracingonline1
+\def\t#1{\message{[#1]}}
+\ifdefined\undefinedthing \t{yes}\else \t{no}\fi
+\ifdefined\relax \t{yes}\else \t{no}\fi
+\unless\ifdefined\undefinedthing \t{yes}\else \t{no}\fi
+\ifcsname relax\endcsname \t{yes}\else \t{no}\fi
+\ifcsname zzzzz\endcsname \t{yes}\else \t{no}\fi
+\expandafter\ifx\csname zzzzz\endcsname\relax \t{now defined}\fi
+\ifcsname zzzzz\endcsname \t{yes}\else \t{no}\fi
+\iffontchar\tenrm`a \t{yes}\else \t{no}\fi
+\iffontchar\tenrm 200 \t{yes}\else \t{no}\fi
+\iffontchar\tenex 1 \t{yes}\else \t{no}\fi
+\unless\ifnum1<2 \t{yes}\else \t{no}\fi
+\unless\ifcase 1 \fi
+\ifpdfabsnum -5>3 \t{yes}\else \t{no}\fi
+\ifpdfabsdim -5pt<3pt \t{yes}\else \t{no}\fi
+\ifpdfprimitive\relax \t{yes}\else \t{no}\fi
+\let\foo\relax \ifpdfprimitive\foo \t{yes}\else \t{no}\fi
+{\let\relax\par \ifpdfprimitive\relax \t{yes}\else \t{no}\fi}
+\ifincsname \t{yes}\else \t{no}\fi
+\expandafter\show\csname a\ifincsname b\else c\fi\endcsname
+\tracingifs1 \tracingcommands3
+\ifnum1=1 \iftrue \else \fi \fi
+\unless\ifx ab x\else y\fi
+\ifcase 2 a\or b\or c\else d\fi
+\tracingcommands0
+\ifnum1=1 \iftrue \else \fi \fi
+\iffalse \ifnum 1=2 x\else y\fi \else z\fi
+\tracingifs0
+\show\unless \expandafter\show\csname ifdefined\endcsname
+\showtokens\expandafter{\meaning\ifcsname}
+\def\x{\unless\ifdefined\x}\show\x
+\message{\ifincsname}
+\end

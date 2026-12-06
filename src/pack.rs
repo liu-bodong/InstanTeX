@@ -16,8 +16,9 @@ impl Engine {
         let mut x: Scaled = 0;
         let mut total_stretch = [0 as Scaled; 4];
         let mut total_shrink = [0 as Scaled; 4];
-        let collecting = self.adjust_tail.is_some();
+        let collecting = self.adjust_tail.is_some() || self.pre_adjust_tail.is_some();
         let mut adjust: Vec<Node> = Vec::new();
+        let mut pre_adjust: Vec<Node> = Vec::new();
         let mut i = 0;
         while i < list.len() {
             match &list[i] {
@@ -64,7 +65,8 @@ impl Engine {
                 Node::Ins { .. } | Node::Mark { .. } | Node::Adjust { .. } if collecting => {
                     let n = list.remove(i);
                     match n {
-                        Node::Adjust { list: l } => adjust.extend(l),
+                        Node::Adjust { list: l, pre: true } => pre_adjust.extend(l),
+                        Node::Adjust { list: l, .. } => adjust.extend(l),
                         other => adjust.push(other),
                     }
                     continue;
@@ -86,12 +88,24 @@ impl Engine {
                     }
                 }
                 Node::Kern { width, .. } | Node::Math { width, .. } => x += *width,
+                Node::Whatsit(wt) => {
+                    if let Some((ww, wh, wd)) = wt.ref_dims() {
+                        x += ww;
+                        h = h.max(wh);
+                        d = d.max(wd);
+                    }
+                }
                 _ => {}
             }
             i += 1;
         }
         if collecting {
-            self.adjust_tail.as_mut().unwrap().extend(adjust);
+            if let Some(t) = self.adjust_tail.as_mut() {
+                t.extend(adjust);
+            }
+            if let Some(t) = self.pre_adjust_tail.as_mut() {
+                t.extend(pre_adjust);
+            }
         }
         self.total_stretch = total_stretch;
         self.total_shrink = total_shrink;
@@ -239,6 +253,13 @@ impl Engine {
                 Node::Kern { width, .. } => {
                     x += d + *width;
                     d = 0;
+                }
+                Node::Whatsit(wt) => {
+                    if let Some((ww, wh, wd)) = wt.ref_dims() {
+                        x += d + wh;
+                        d = wd;
+                        w = w.max(ww);
+                    }
                 }
                 _ => {}
             }

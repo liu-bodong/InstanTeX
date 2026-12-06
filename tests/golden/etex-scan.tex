@@ -1,0 +1,32 @@
+\tracingonline1
+\def\t#1{\message{[#1]}}
+\edef\x{\scantokens{abc}}\show\x
+\everyeof{\noexpand}\edef\x{\scantokens{abc}}\show\x
+\everyeof{}
+\scantokens{\def\y{line one^^Jline two}}\show\y
+{\newlinechar`\^^J \scantokens{\message{A}^^J\message{B}   ^^J}}
+\tracingscantokens1 \scantokens{\message{traced}}
+\scantokens{\show\undefinedcs}
+\tracingscantokens0
+\everyeof{\message{EOF}}\scantokens{\message{in}}\everyeof{}
+\scantokens{\errmessage{oops}}
+\showthe\interlinepenalties0
+\interlinepenalties=3 101 102 103
+\showthe\interlinepenalties0 \showthe\interlinepenalties2 \showthe\interlinepenalties9
+\showthe\interlinepenalties-1
+{\clubpenalties 2 50 60 \showthe\clubpenalties1}\showthe\clubpenalties1
+\widowpenalties 1 70 \displaywidowpenalties 2 80 90
+\showthe\widowpenalties1 \showthe\displaywidowpenalties 3
+\hsize 100pt \parfillskip 0pt plus 1fil
+\interlinepenalties 4 0 11 22 33 \clubpenalties 2 0 1000 \widowpenalties 3 0 500 400
+\setbox0\vbox{\noindent aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa\par
+\showthe\interlinepenalties0}
+\showboxdepth 2 \showboxbreadth 100 \showbox0
+\font\x=cmr10 \showthe\lpcode\x`a \lpcode\x`a=200 \showthe\lpcode\x`a
+\rpcode\x`b=-5000 \showthe\rpcode\x`b \showthe\efcode\x`a \efcode\x`a=-3 \showthe\efcode\x`a
+\showthe\knbscode\x`a \showthe\tagcode\x`f \showthe\tagcode\x`a \showthe\tagcode\x 200
+\showthe\pdfnoligatures\x \pdfnoligatures\x \showthe\pdfnoligatures\x \showthe\tagcode\x`f
+\setbox0\hbox{\x ff fi}\showbox0
+\setbox0\vbox{\quitvmode a\quitvmode b}\showbox0
+\pdfoptionpdfminorversion=3 \showthe\pdfminorversion
+\end

@@ -12,10 +12,10 @@ use std::io::Write as IoWrite;
 use std::path::PathBuf;
 
 const SP_PER_BP: f64 = 65536.0 * 72.27 / 72.0;
-const ONE_INCH: Scaled = 4736287;
+pub const ONE_INCH: Scaled = 4736287;
 /// pdfTeX's default page size when \pdfpagewidth/\pdfpageheight are zero: A4.
-const A4_W: Scaled = 39158276; // 595.276bp
-const A4_H: Scaled = 55380990; // 841.89bp
+pub const A4_W: Scaled = 39158276; // 595.276bp
+pub const A4_H: Scaled = 55380990; // 841.89bp
 
 fn bp(s: Scaled) -> f64 {
     s as f64 / SP_PER_BP
@@ -169,24 +169,100 @@ impl Writer {
     }
 }
 
-/// Per-page content-stream builder.
+/// An annotation placed on a page; the rectangle is in TeX coordinates
+/// (left, top, right, bottom; v grows downwards) until written.
+#[derive(Clone, Debug)]
+struct Annot {
+    obj: Option<i32>,
+    rect: [Scaled; 4],
+    kind: AnnotKind,
+}
+
+#[derive(Clone, Debug)]
+enum AnnotKind {
+    Plain(Vec<u8>),
+    Link { attr: Option<Vec<u8>>, action: Vec<u8>, user: bool },
+}
+
+/// An open \pdfstartlink: its box nesting level and the annotation that
+/// currently represents it.
+struct LinkRec {
+    level: i32,
+    annot: usize,
+    width: Scaled,
+    height: Scaled,
+    depth: Scaled,
+    attr: Option<Vec<u8>>,
+    action: Vec<u8>,
+    user: bool,
+}
+
+/// A destination placed on a page: its object and the text after the page reference.
+struct DestOut {
+    obj: i32,
+    spec: String,
+}
+
+/// What rendering a page or form produces besides the content stream.
+#[derive(Default)]
+struct Rendered {
+    used_fonts: Vec<bool>,
+    xobjects: Vec<i32>,
+    annots: Vec<(Option<i32>, String)>,
+    dests: Vec<DestOut>,
+}
+
+/// Content-stream builder for a page or form (pdfTeX's `pdf_hlist_out` and `pdf_vlist_out`).
 struct Out<'a> {
     fonts: &'a [Font],
-    text: String,
-    rules: String,
+    #[allow(dead_code)]
+    objs: &'a HashMap<i32, crate::pdfext::PdfObj>,
+    c: String,
+    in_text: bool,
     cur_font: Option<usize>,
     in_tj: bool,
     /// PDF's idea of the current text x (bp), and the baseline y (bp) of the open run.
     pdf_x: f64,
     pdf_y: f64,
-    used: &'a mut Vec<bool>,
+    used: Vec<bool>,
     /// TeX origin in PDF coordinates (bp).
     ox: f64,
     oy: f64,
-    specials: Vec<String>,
+    cur_s: i32,
+    links: Vec<LinkRec>,
+    annots: Vec<Annot>,
+    dests: Vec<DestOut>,
+    xobjects: Vec<i32>,
+    running_links: bool,
+    link_margin: Scaled,
+    dest_margin: Scaled,
 }
 
 impl<'a> Out<'a> {
+    fn new(fonts: &'a [Font], objs: &'a HashMap<i32, crate::pdfext::PdfObj>, ox: f64, oy: f64) -> Out<'a> {
+        Out {
+            fonts,
+            objs,
+            c: String::with_capacity(8192),
+            in_text: false,
+            cur_font: None,
+            in_tj: false,
+            pdf_x: 0.0,
+            pdf_y: f64::NAN,
+            used: vec![false; fonts.len()],
+            ox,
+            oy,
+            cur_s: -1,
+            links: Vec::new(),
+            annots: Vec::new(),
+            dests: Vec::new(),
+            xobjects: Vec::new(),
+            running_links: true,
+            link_margin: 0,
+            dest_margin: 0,
+        }
+    }
+
     fn x(&self, h: Scaled) -> f64 {
         self.ox + bp(h)
     }
@@ -196,20 +272,36 @@ impl<'a> Out<'a> {
 
     fn close_tj(&mut self) {
         if self.in_tj {
-            self.text.push_str(")]TJ\n");
+            self.c.push_str(")]TJ\n");
             self.in_tj = false;
         }
     }
 
+    fn end_text(&mut self) {
+        self.close_tj();
+        if self.in_text {
+            self.c.push_str("ET\n");
+            self.in_text = false;
+        }
+    }
+
     fn char(&mut self, f: usize, c: u16, h: Scaled, v: Scaled) {
+        if let Some((base, shift)) = self.fonts[f].letterspace {
+            return self.char(base, c, h + shift, v);
+        }
         let font = &self.fonts[f];
         let fs = bp(font.size);
         let (x, y) = (self.x(h), self.y(v));
+        if !self.in_text {
+            self.c.push_str("BT\n");
+            self.in_text = true;
+            self.pdf_y = f64::NAN;
+        }
         if self.cur_font != Some(f) {
             self.close_tj();
-            let _ = write!(self.text, "/F{f} ");
-            num(&mut self.text, fs);
-            self.text.push_str(" Tf\n");
+            let _ = write!(self.c, "/F{f} ");
+            num(&mut self.c, fs);
+            self.c.push_str(" Tf\n");
             self.cur_font = Some(f);
             self.used[f] = true;
             self.pdf_y = f64::NAN;
@@ -217,29 +309,29 @@ impl<'a> Out<'a> {
         let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / fs } else { 0.0 };
         if self.in_tj && (self.pdf_y - y).abs() < 1e-6 && adj.abs() < 30000.0 {
             if adj.abs() >= 0.01 {
-                self.text.push(')');
-                num(&mut self.text, adj);
-                self.text.push('(');
+                self.c.push(')');
+                num(&mut self.c, adj);
+                self.c.push('(');
             }
         } else {
             self.close_tj();
-            self.text.push_str("1 0 0 1 ");
-            num(&mut self.text, x);
-            self.text.push(' ');
-            num(&mut self.text, y);
-            self.text.push_str(" Tm [(");
+            self.c.push_str("1 0 0 1 ");
+            num(&mut self.c, x);
+            self.c.push(' ');
+            num(&mut self.c, y);
+            self.c.push_str(" Tm [(");
             self.in_tj = true;
             self.pdf_y = y;
         }
         let b = c as u8;
         match b {
             b'(' | b')' | b'\\' => {
-                self.text.push('\\');
-                self.text.push(b as char);
+                self.c.push('\\');
+                self.c.push(b as char);
             }
-            32..=126 => self.text.push(b as char),
+            32..=126 => self.c.push(b as char),
             _ => {
-                let _ = write!(self.text, "\\{:03o}", b);
+                let _ = write!(self.c, "\\{:03o}", b);
             }
         }
         // Advance by the width PDF will use (from /Widths, rounded like we write it).
@@ -250,15 +342,163 @@ impl<'a> Out<'a> {
 
     fn rule(&mut self, h: Scaled, v: Scaled, wd: Scaled, ht: Scaled) {
         // (h, v) is the bottom-left corner in TeX coordinates.
+        self.end_text();
         let (x, y) = (self.x(h), self.y(v));
-        num(&mut self.rules, x);
-        self.rules.push(' ');
-        num(&mut self.rules, y);
-        self.rules.push(' ');
-        num(&mut self.rules, bp(wd));
-        self.rules.push(' ');
-        num(&mut self.rules, bp(ht));
-        self.rules.push_str(" re f\n");
+        num(&mut self.c, x);
+        self.c.push(' ');
+        num(&mut self.c, y);
+        self.c.push(' ');
+        num(&mut self.c, bp(wd));
+        self.c.push(' ');
+        num(&mut self.c, bp(ht));
+        self.c.push_str(" re f\n");
+    }
+
+    /// pdfTeX's `literal`: `s` in one of the three modes, at (h, v).
+    fn literal(&mut self, mode: u8, s: &[u8], h: Scaled, v: Scaled) {
+        match mode {
+            SET_ORIGIN => {
+                self.end_text();
+                let (x, y) = (self.x(h), self.y(v));
+                let mut t = String::new();
+                t.push_str("1 0 0 1 ");
+                num(&mut t, x);
+                t.push(' ');
+                num(&mut t, y);
+                t.push_str(" cm\n");
+                self.c.push_str(&t);
+                self.c.push_str(&String::from_utf8_lossy(s));
+                self.c.push_str("\n1 0 0 1 ");
+                num(&mut self.c, -x);
+                self.c.push(' ');
+                num(&mut self.c, -y);
+                self.c.push_str(" cm\n");
+            }
+            DIRECT_PAGE => {
+                self.end_text();
+                self.c.push_str(&String::from_utf8_lossy(s));
+                self.c.push('\n');
+            }
+            _ => {
+                self.close_tj();
+                self.c.push_str(&String::from_utf8_lossy(s));
+                self.c.push('\n');
+            }
+        }
+        self.cur_font = None;
+        self.pdf_y = f64::NAN;
+    }
+
+    fn place_xobject(&mut self, name: &str, n: i32, h: Scaled, v: Scaled, sx: Option<(Scaled, Scaled)>) {
+        self.end_text();
+        let (x, y) = (self.x(h), self.y(v));
+        self.c.push_str("q ");
+        match sx {
+            Some((w, ht)) => {
+                num(&mut self.c, bp(w));
+                self.c.push_str(" 0 0 ");
+                num(&mut self.c, bp(ht));
+                self.c.push(' ');
+            }
+            None => self.c.push_str("1 0 0 1 "),
+        }
+        num(&mut self.c, x);
+        self.c.push(' ');
+        num(&mut self.c, y);
+        let _ = writeln!(self.c, " cm /{name}{n} Do Q");
+        if !self.xobjects.contains(&n) {
+            self.xobjects.push(n);
+        }
+    }
+
+    /// `set_rect_dimens`.
+    fn rect(&self, b: &BoxNode, x: Scaled, y: Scaled, h: Scaled, v: Scaled, w: Scaled, ht: Scaled, dp: Scaled, margin: Scaled) -> [Scaled; 4] {
+        let left = h;
+        let right = if w == NULL_FLAG { x + b.width } else { h + w };
+        let top = if ht == NULL_FLAG { y - b.height } else { v - ht };
+        let bottom = if dp == NULL_FLAG { y + b.depth } else { v + dp };
+        [left - margin, top - margin, right + margin, bottom + margin]
+    }
+
+    /// pdfTeX's whatsit output in `pdf_hlist_out`/`pdf_vlist_out`; `(x, y)` is
+    /// the enclosing box's left edge and baseline.
+    fn whatsit(&mut self, w: &Whatsit, b: &BoxNode, x: Scaled, y: Scaled, h: Scaled, v: Scaled) {
+        match w {
+            Whatsit::PdfLiteral { mode, data, .. } => self.literal(*mode, data.bytes(), h, v),
+            Whatsit::PdfSetMatrix { data } => {
+                let mut m = String::from_utf8_lossy(data.bytes()).trim().to_string();
+                m.push_str(" 0 0 cm");
+                self.literal(SET_ORIGIN, m.as_bytes(), h, v);
+            }
+            Whatsit::PdfSave => self.literal(SET_ORIGIN, b"q", h, v),
+            Whatsit::PdfRestore => self.literal(SET_ORIGIN, b"Q", h, v),
+            Whatsit::PdfRefXForm { n, depth, .. } => self.place_xobject("Fm", *n, h, v + *depth, None),
+            Whatsit::PdfRefXImage { n, width, height, depth } => self.place_xobject("Im", *n, h, v + *depth, Some((*width, *height + *depth))),
+            Whatsit::PdfAnnot { n, width, height, depth, data } => {
+                let r = self.rect(b, x, y, h, v, *width, *height, *depth, 0);
+                self.annots.push(Annot { obj: Some(*n), rect: r, kind: AnnotKind::Plain(data.bytes().to_vec()) });
+            }
+            Whatsit::PdfStartLink { n, width, height, depth, attr, action, user } => {
+                let r = self.rect(b, x, y, h, v, *width, *height, *depth, self.link_margin);
+                let kind = AnnotKind::Link { attr: attr.as_ref().map(|a| a.bytes().to_vec()), action: action.bytes().to_vec(), user: *user };
+                self.annots.push(Annot { obj: Some(*n), rect: r, kind });
+                self.links.push(LinkRec {
+                    level: self.cur_s,
+                    annot: self.annots.len() - 1,
+                    width: *width,
+                    height: *height,
+                    depth: *depth,
+                    attr: attr.as_ref().map(|a| a.bytes().to_vec()),
+                    action: action.bytes().to_vec(),
+                    user: *user,
+                });
+            }
+            Whatsit::PdfEndLink => {
+                if let Some(l) = self.links.pop() {
+                    if l.width == NULL_FLAG {
+                        self.annots[l.annot].rect[2] = h + self.link_margin;
+                    }
+                }
+            }
+            Whatsit::PdfDest { n, kind, zoom, width, height, depth } => {
+                let px = |o: &Self, h: Scaled| {
+                    let mut t = String::new();
+                    num(&mut t, o.x(h));
+                    t
+                };
+                let py = |o: &Self, v: Scaled| {
+                    let mut t = String::new();
+                    num(&mut t, o.y(v));
+                    t
+                };
+                let spec = match *kind {
+                    PDF_DEST_XYZ => {
+                        let z = match zoom {
+                            Some(z) => format!("{}.{}", z / 1000, z % 1000),
+                            None => "null".into(),
+                        };
+                        format!("/XYZ {} {} {}", px(self, h), py(self, v), z)
+                    }
+                    PDF_DEST_FIT => "/Fit".into(),
+                    PDF_DEST_FITH => format!("/FitH {}", py(self, v)),
+                    PDF_DEST_FITV => format!("/FitV {}", px(self, h)),
+                    PDF_DEST_FITB => "/FitB".into(),
+                    PDF_DEST_FITBH => format!("/FitBH {}", py(self, v)),
+                    PDF_DEST_FITBV => format!("/FitBV {}", px(self, h)),
+                    _ => {
+                        let r = self.rect(b, x, y, h, v, *width, *height, *depth, self.dest_margin);
+                        format!("/FitR {} {} {} {}", px(self, r[0]), py(self, r[3]), px(self, r[2]), py(self, r[1]))
+                    }
+                };
+                self.dests.push(DestOut { obj: *n, spec });
+            }
+            Whatsit::PdfSimple { code } => match *code {
+                crate::cmd::PDF_RUNNING_LINK_OFF_CODE => self.running_links = false,
+                crate::cmd::PDF_RUNNING_LINK_ON_CODE => self.running_links = true,
+                _ => {}
+            },
+            _ => {}
+        }
     }
 
     fn glue_amount(b: &BoxNode, g: &Glue, cur_glue: &mut f64, cur_g: &mut Scaled) {
@@ -278,6 +518,19 @@ impl<'a> Out<'a> {
         let mut cur_glue = 0.0f64;
         let base_line = cur_v;
         let left_edge = cur_h;
+        self.cur_s += 1;
+        // §"Create link annotations for the current hbox if needed"
+        if self.running_links {
+            for i in 0..self.links.len() {
+                if self.links[i].level == self.cur_s {
+                    let l = &self.links[i];
+                    let r = self.rect(b, left_edge, base_line, cur_h, base_line, l.width, l.height, l.depth, self.link_margin);
+                    let kind = AnnotKind::Link { attr: l.attr.clone(), action: l.action.clone(), user: l.user };
+                    self.annots.push(Annot { obj: None, rect: r, kind });
+                    self.links[i].annot = self.annots.len() - 1;
+                }
+            }
+        }
         for p in &b.list {
             match p {
                 Node::Char { font, ch } | Node::Lig { font, ch, .. } => {
@@ -301,8 +554,11 @@ impl<'a> Out<'a> {
                 Node::Rule { width, height, depth } => {
                     cur_h += self.hrule(b, *width, *height, *depth, cur_h, base_line);
                 }
-                Node::Whatsit(Whatsit::Special { toks }) => {
-                    let _ = toks;
+                Node::Whatsit(w) => {
+                    self.whatsit(w, b, left_edge, base_line, cur_h, base_line);
+                    if let Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. } = w {
+                        cur_h += *width;
+                    }
                 }
                 Node::Glue { glue: g, subtype, leader } => {
                     let mut rule_wd = g.width - cur_g;
@@ -360,6 +616,7 @@ impl<'a> Out<'a> {
                 _ => {}
             }
         }
+        self.cur_s -= 1;
     }
 
     /// Outputs a rule in an hlist; returns the width to move past.
@@ -379,6 +636,7 @@ impl<'a> Out<'a> {
         let left_edge = cur_h;
         let mut cur_v = cur_v - b.height;
         let top_edge = cur_v;
+        self.cur_s += 1;
         for p in &b.list {
             match p {
                 Node::HList(bx) | Node::VList(bx) => {
@@ -401,6 +659,15 @@ impl<'a> Out<'a> {
                     cur_v += t;
                     if t > 0 && wd > 0 {
                         self.rule(left_edge, cur_v, wd, t);
+                    }
+                }
+                Node::Whatsit(w) => {
+                    if let Whatsit::PdfRefXForm { height, depth, .. } | Whatsit::PdfRefXImage { height, depth, .. } = w {
+                        cur_v += *height;
+                        self.whatsit(w, b, left_edge, top_edge + b.height, left_edge, cur_v);
+                        cur_v += *depth;
+                    } else {
+                        self.whatsit(w, b, left_edge, top_edge + b.height, left_edge, cur_v);
                     }
                 }
                 Node::Glue { glue: g, subtype, leader } => {
@@ -464,6 +731,51 @@ impl<'a> Out<'a> {
                 _ => {}
             }
         }
+        self.cur_s -= 1;
+    }
+
+    /// Finishes the stream and the annotation dictionaries.
+    fn finish(mut self) -> (String, Rendered) {
+        self.end_text();
+        let mut annots = Vec::new();
+        for a in &self.annots {
+            let mut d = String::from("<< /Type /Annot\n");
+            let mut rect = String::from("/Rect [");
+            num(&mut rect, self.x(a.rect[0]));
+            rect.push(' ');
+            num(&mut rect, self.y(a.rect[3]));
+            rect.push(' ');
+            num(&mut rect, self.x(a.rect[2]));
+            rect.push(' ');
+            num(&mut rect, self.y(a.rect[1]));
+            rect.push_str("]\n");
+            match &a.kind {
+                AnnotKind::Plain(data) => {
+                    d.push_str(&String::from_utf8_lossy(data));
+                    d.push('\n');
+                    d.push_str(&rect);
+                }
+                AnnotKind::Link { attr, action, user } => {
+                    if !user {
+                        d.push_str("/Subtype /Link\n");
+                    }
+                    if let Some(at) = attr {
+                        d.push_str(&String::from_utf8_lossy(at));
+                        d.push('\n');
+                    }
+                    d.push_str(&rect);
+                    if !user {
+                        d.push_str("/A ");
+                    }
+                    d.push_str(&String::from_utf8_lossy(action));
+                    d.push('\n');
+                }
+            }
+            d.push_str(">>");
+            annots.push((a.obj, d));
+        }
+        let r = Rendered { used_fonts: self.used, xobjects: self.xobjects, annots, dests: self.dests };
+        (self.c, r)
     }
 }
 
@@ -490,40 +802,41 @@ fn deflate(c: &mut flate2::Compress, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Content stream for one page, plus the fonts it uses.
-fn render_page(pg: &ShippedPage, fonts: &[Font]) -> (Vec<u8>, Vec<bool>) {
+/// Document data the back end needs from the engine.
+pub struct DocInfo<'a> {
+    pub pdf: &'a crate::pdfext::PdfState,
+    pub pages_attr: Vec<u8>,
+    pub link_margin: Scaled,
+    pub dest_margin: Scaled,
+    pub compress: bool,
+}
+
+/// Content stream for one page, plus what else it produced.
+fn render_page(pg: &ShippedPage, fonts: &[Font], doc: &DocInfo) -> (Vec<u8>, Rendered) {
     let (_, ph) = page_size(pg);
-    let mut used = vec![false; fonts.len()];
-    let mut out = Out {
-        fonts,
-        text: String::with_capacity(8192),
-        rules: String::new(),
-        cur_font: None,
-        in_tj: false,
-        pdf_x: 0.0,
-        pdf_y: f64::NAN,
-        used: &mut used,
-        ox: bp(ONE_INCH + pg.h_offset),
-        oy: bp(ph) - bp(ONE_INCH + pg.v_offset),
-        specials: Vec::new(),
-    };
+    let mut out = Out::new(fonts, &doc.pdf.objs, bp(pg.h_offset), bp(ph) - bp(pg.v_offset));
+    out.link_margin = doc.link_margin;
+    out.dest_margin = doc.dest_margin;
+    if let Some(p) = &pg.pdf {
+        if p.mag != 1000 && p.mag > 0 {
+            let m = p.mag as f64 / 1000.0;
+            num(&mut out.c, m);
+            out.c.push_str(" 0 0 ");
+            num(&mut out.c, m);
+            out.c.push_str(" 0 0 cm\n");
+        }
+        for (_, s) in &p.start_literals {
+            out.c.push_str(&String::from_utf8_lossy(s));
+            out.c.push('\n');
+        }
+    }
     match &*pg.b {
         Node::VList(b) => out.vlist_out(b, 0, b.height),
         Node::HList(b) => out.hlist_out(b, 0, b.height),
         _ => {}
     }
-    out.close_tj();
-    let mut content = String::with_capacity(out.text.len() + out.rules.len() + 16);
-    if !out.rules.is_empty() {
-        content.push_str("0 g\n");
-        content.push_str(&out.rules);
-    }
-    if !out.text.is_empty() {
-        content.push_str("BT\n");
-        content.push_str(&out.text);
-        content.push_str("ET\n");
-    }
-    (content.into_bytes(), used)
+    let (c, r) = out.finish();
+    (c.into_bytes(), r)
 }
 
 struct Shared<'a>(&'a [ShippedPage]);
@@ -532,57 +845,105 @@ struct Shared<'a>(&'a [ShippedPage]);
 // and the owning thread is blocked in `thread::scope` while the workers run, so no
 // reference count is touched concurrently.
 unsafe impl Sync for Shared<'_> {}
+struct SharedDoc<'a, 'b>(&'a DocInfo<'b>);
+// SAFETY: as above; the document state is only read.
+unsafe impl Sync for SharedDoc<'_, '_> {}
 
-fn render_pages(pages: &[ShippedPage], fonts: &[Font], compress: bool) -> Vec<(Vec<u8>, Vec<bool>)> {
+fn render_pages(pages: &[ShippedPage], fonts: &[Font], doc: &DocInfo) -> Vec<(Vec<u8>, Rendered)> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
-    let work = |chunk: &[ShippedPage]| -> Vec<(Vec<u8>, Vec<bool>)> {
+    let compress = doc.compress;
+    let work = |chunk: &[ShippedPage], doc: &DocInfo| -> Vec<(Vec<u8>, Rendered)> {
         let mut c = flate2::Compress::new(flate2::Compression::fast(), true);
         chunk
             .iter()
             .map(|pg| {
-                let (data, used) = render_page(pg, fonts);
-                (if compress { deflate(&mut c, &data) } else { data }, used)
+                let (data, r) = render_page(pg, fonts, doc);
+                (if compress { deflate(&mut c, &data) } else { data }, r)
             })
             .collect()
     };
     if threads <= 1 || pages.len() < 8 {
-        return work(pages);
+        return work(pages, doc);
     }
     let shared = Shared(pages);
+    let sdoc = SharedDoc(doc);
     let per = pages.len().div_ceil(threads);
     std::thread::scope(|s| {
         let shared = &shared;
+        let sdoc = &sdoc;
+        let work = &work;
         let handles: Vec<_> = (0..threads)
             .map(|t| {
                 let lo = (t * per).min(shared.0.len());
                 let hi = ((t + 1) * per).min(shared.0.len());
-                s.spawn(move || work(&shared.0[lo..hi]))
+                s.spawn(move || work(&shared.0[lo..hi], sdoc.0))
             })
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     })
 }
 
+fn has(s: &[u8], key: &str) -> bool {
+    s.windows(key.len()).any(|w| w == key.as_bytes())
+}
+
 /// Writes all shipped pages as a PDF document.
-pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, compress: bool) -> Vec<u8> {
-    let mut w = Writer { buf: Vec::new(), offsets: Vec::new() };
+pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
+    let st = doc.pdf;
+    let compress = doc.compress;
+    let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize] };
     w.buf.extend_from_slice(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8\n");
     let catalog = w.alloc();
     let pages_id = w.alloc();
     let font_ids: Vec<usize> = (0..fonts.len()).map(|_| w.alloc()).collect();
     // Page content streams are independent, so build and compress them in parallel.
-    let rendered = render_pages(pages, fonts, compress);
+    let rendered = render_pages(pages, fonts, doc);
     let mut used = vec![false; fonts.len()];
     let mut page_ids = Vec::new();
-    for (pg, (data, u)) in pages.iter().zip(rendered) {
-        for (a, b) in used.iter_mut().zip(u) {
-            *a |= b;
+    let mut all_dests: Vec<(i32, String)> = Vec::new();
+    for (pg, (data, r)) in pages.iter().zip(rendered) {
+        for (a, b) in used.iter_mut().zip(&r.used_fonts) {
+            *a |= *b;
         }
         let (pw, ph) = page_size(pg);
         let cid = w.alloc();
         w.raw_stream(cid, "", &data, compress);
-        let pid = w.alloc();
-        page_ids.push((pid, cid, pw, ph));
+        let pid = match &pg.pdf {
+            Some(p) if p.obj > 0 => p.obj as usize,
+            _ => w.alloc(),
+        };
+        let mut annot_ids = Vec::new();
+        for (obj, body) in r.annots {
+            let id = match obj {
+                Some(n) => n as usize,
+                None => w.alloc(),
+            };
+            w.obj(id, &body);
+            annot_ids.push(id);
+        }
+        for d in r.dests {
+            all_dests.push((d.obj, format!("[{pid} 0 R {}]", d.spec)));
+        }
+        page_ids.push((pid, cid, pw, ph, annot_ids, r.xobjects));
+    }
+    // Forms render like pages, each with its own resources.
+    let mut form_streams = Vec::new();
+    let mut objnums: Vec<&i32> = st.objs.keys().collect();
+    objnums.sort();
+    for &n in &objnums {
+        if let Some(crate::pdfext::PdfObj::XForm { b, width, height, depth, .. }) = st.objs.get(n) {
+            let mut out = Out::new(fonts, &st.objs, 0.0, bp(*height + *depth));
+            match &**b {
+                Node::VList(bx) => out.vlist_out(bx, 0, bx.height),
+                Node::HList(bx) => out.hlist_out(bx, 0, bx.height),
+                _ => {}
+            }
+            let (c, r) = out.finish();
+            for (a, b) in used.iter_mut().zip(&r.used_fonts) {
+                *a |= *b;
+            }
+            form_streams.push((*n, *width, *height + *depth, c, r.xobjects));
+        }
     }
     // Fonts
     let map = load_map(finder);
@@ -643,23 +1004,415 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, com
         }
     }
     font_res.push_str(">>");
+    let xobj_res = |list: &[i32]| -> String {
+        if list.is_empty() {
+            return String::new();
+        }
+        let mut s = String::from(" /XObject << ");
+        for n in list {
+            let name = if matches!(st.objs.get(n), Some(crate::pdfext::PdfObj::XImage(_))) { "Im" } else { "Fm" };
+            let _ = write!(s, "/{name}{n} {n} 0 R ");
+        }
+        s.push_str(">>");
+        s
+    };
+    // Forms
+    for (n, wd, ht, c, xo) in form_streams {
+        let Some(crate::pdfext::PdfObj::XForm { attr, resources, .. }) = st.objs.get(&n) else { continue };
+        let mut d = String::from("/Type /XObject /Subtype /Form ");
+        if let Some(a) = attr {
+            d.push_str(&String::from_utf8_lossy(a));
+            d.push(' ');
+        }
+        d.push_str("/BBox [0 0 ");
+        num(&mut d, bp(wd));
+        d.push(' ');
+        num(&mut d, bp(ht));
+        d.push_str("] /FormType 1 /Matrix [1 0 0 1 0 0] /Resources << ");
+        if let Some(r) = resources {
+            d.push_str(&String::from_utf8_lossy(r));
+            d.push(' ');
+        }
+        d.push_str(&font_res);
+        d.push_str(&xobj_res(&xo));
+        d.push_str(" /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >>");
+        w.stream(n as usize, &d, c.as_bytes(), compress);
+    }
+    // Other objects made by primitives
+    for &n in &objnums {
+        let id = *n as usize;
+        match st.objs.get(n) {
+            Some(crate::pdfext::PdfObj::Raw { stream, attr, file, data }) => {
+                let content = if *file {
+                    let name = String::from_utf8_lossy(data).into_owned();
+                    finder.find(&name, "", "").and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
+                } else {
+                    data.clone()
+                };
+                if *stream {
+                    let a = attr.as_ref().map(|a| String::from_utf8_lossy(a).into_owned()).unwrap_or_default();
+                    w.stream(id, &a, &content, compress);
+                } else {
+                    w.begin(id);
+                    w.buf.extend_from_slice(&content);
+                    w.buf.extend_from_slice(b"\nendobj\n");
+                }
+            }
+            Some(crate::pdfext::PdfObj::Body(b)) => {
+                w.begin(id);
+                w.buf.extend_from_slice(b);
+                w.buf.extend_from_slice(b"\nendobj\n");
+            }
+            Some(crate::pdfext::PdfObj::XImage(im)) => write_image(&mut w, id, im),
+            _ => {}
+        }
+    }
+    // Outlines
+    let mut outlines_root = 0;
+    if st.first_outline != 0 {
+        outlines_root = w.alloc();
+        let mut last_top = st.first_outline;
+        let mut top_count = 1;
+        while let Some(crate::pdfext::PdfObj::Outline(o)) = st.objs.get(&last_top) {
+            if o.next == 0 {
+                break;
+            }
+            last_top = o.next;
+            top_count += 1;
+        }
+        for &n in &objnums {
+            if let Some(crate::pdfext::PdfObj::Outline(o)) = st.objs.get(n) {
+                let mut d = format!("<< /Title {} 0 R /A {} 0 R ", o.title, o.action);
+                if let Some(a) = &o.attr {
+                    d.push_str(&String::from_utf8_lossy(a));
+                    d.push(' ');
+                }
+                if o.count != 0 {
+                    let _ = write!(d, "/Count {} ", o.count);
+                    if o.first != 0 {
+                        let mut last = o.first;
+                        while let Some(crate::pdfext::PdfObj::Outline(x)) = st.objs.get(&last) {
+                            if x.next == 0 {
+                                break;
+                            }
+                            last = x.next;
+                        }
+                        let _ = write!(d, "/First {} 0 R /Last {} 0 R ", o.first, if o.last != 0 { o.last } else { last });
+                    }
+                }
+                let parent = if o.parent != 0 { o.parent as usize } else { outlines_root };
+                let _ = write!(d, "/Parent {parent} 0 R ");
+                if o.prev != 0 {
+                    let _ = write!(d, "/Prev {} 0 R ", o.prev);
+                }
+                if o.next != 0 {
+                    let _ = write!(d, "/Next {} 0 R ", o.next);
+                }
+                d.push_str(">>");
+                w.obj(*n as usize, &d);
+            }
+        }
+        w.obj(outlines_root, &format!("<< /Type /Outlines /First {} 0 R /Last {last_top} 0 R /Count {top_count} >>", st.first_outline));
+    }
+    // Destinations: placed ones, then any that were referenced but never placed.
+    let first_page = page_ids.first().map(|p| p.0).unwrap_or(0);
+    let mut placed = std::collections::HashSet::new();
+    let named: HashMap<i32, &Vec<u8>> = st.dests.iter().filter_map(|(k, v)| if let crate::pdfext::DestId::Name(s) = k { Some((*v, s)) } else { None }).collect();
+    for (n, spec) in &all_dests {
+        placed.insert(*n);
+        if named.contains_key(n) {
+            w.obj(*n as usize, &format!("<< /D {spec} >>"));
+        } else {
+            w.obj(*n as usize, spec);
+        }
+    }
+    for n in st.dests.values() {
+        if !placed.contains(n) {
+            let spec = format!("[{first_page} 0 R /Fit]");
+            if named.contains_key(n) {
+                w.obj(*n as usize, &format!("<< /D {spec} >>"));
+            } else {
+                w.obj(*n as usize, &spec);
+            }
+        }
+    }
+    let mut names_obj = 0;
+    if !named.is_empty() || !st.names.is_empty() {
+        let mut d = String::from("<< ");
+        if !named.is_empty() {
+            let mut list: Vec<(&Vec<u8>, i32)> = named.iter().map(|(n, s)| (*s, *n)).collect();
+            list.sort();
+            let tree = w.alloc();
+            let mut t = String::from("<< /Limits [");
+            t.push_str(&String::from_utf8_lossy(&crate::pdfext::pdf_str(list[0].0)));
+            t.push(' ');
+            t.push_str(&String::from_utf8_lossy(&crate::pdfext::pdf_str(list[list.len() - 1].0)));
+            t.push_str("] /Names [");
+            for (s, n) in &list {
+                t.push_str(&String::from_utf8_lossy(&crate::pdfext::pdf_str(s)));
+                let _ = write!(t, " {n} 0 R ");
+            }
+            t.push_str("] >>");
+            let root = w.alloc();
+            w.obj(tree, &t);
+            w.obj(root, &format!("<< /Kids [{tree} 0 R] >>"));
+            let _ = write!(d, "/Dests {root} 0 R ");
+        }
+        d.push_str(&String::from_utf8_lossy(&st.names));
+        d.push_str(" >>");
+        names_obj = w.alloc();
+        w.obj(names_obj, &d);
+    }
     let kids: Vec<String> = page_ids.iter().map(|(p, ..)| format!("{p} 0 R")).collect();
-    for (pid, cid, pw, ph) in &page_ids {
-        let mut mb = String::new();
-        mb.push_str("[0 0 ");
-        num(&mut mb, bp(*pw));
-        mb.push(' ');
-        num(&mut mb, bp(*ph));
-        mb.push(']');
-        w.obj(*pid, &format!("<< /Type /Page /Parent {pages_id} 0 R /MediaBox {mb} /Resources << {font_res} /ProcSet [/PDF /Text] >> /Contents {cid} 0 R >>"));
+    for (pg, (pid, cid, pw, ph, annots, xo)) in pages.iter().zip(&page_ids) {
+        let mut d = format!("<< /Type /Page /Contents {cid} 0 R /Resources << ");
+        let (attr, res) = match &pg.pdf {
+            Some(p) => (&p.page_attr[..], &p.page_resources[..]),
+            None => (&[][..], &[][..]),
+        };
+        if !res.is_empty() {
+            d.push_str(&String::from_utf8_lossy(res));
+            d.push(' ');
+        }
+        d.push_str(&font_res);
+        d.push_str(&xobj_res(xo));
+        d.push_str(" /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >> ");
+        if !has(attr, "/MediaBox") {
+            d.push_str("/MediaBox [0 0 ");
+            num(&mut d, bp(*pw));
+            d.push(' ');
+            num(&mut d, bp(*ph));
+            d.push_str("] ");
+        }
+        if !attr.is_empty() {
+            d.push_str(&String::from_utf8_lossy(attr));
+            d.push(' ');
+        }
+        let _ = write!(d, "/Parent {pages_id} 0 R ");
+        if !annots.is_empty() {
+            d.push_str("/Annots [");
+            for a in annots {
+                let _ = write!(d, "{a} 0 R ");
+            }
+            d.push_str("] ");
+        }
+        d.push_str(">>");
+        w.obj(*pid, &d);
     }
-    w.obj(pages_id, &format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), page_ids.len()));
-    w.obj(catalog, &format!("<< /Type /Catalog /Pages {pages_id} 0 R >>"));
+    let mut pd = format!("<< /Type /Pages /Kids [{}] /Count {} ", kids.join(" "), page_ids.len());
+    if !doc.pages_attr.is_empty() {
+        pd.push_str(&String::from_utf8_lossy(&doc.pages_attr));
+        pd.push(' ');
+    }
+    pd.push_str(">>");
+    w.obj(pages_id, &pd);
+    let mut cat = format!("<< /Type /Catalog /Pages {pages_id} 0 R ");
+    if outlines_root != 0 {
+        let _ = write!(cat, "/Outlines {outlines_root} 0 R ");
+    }
+    if names_obj != 0 {
+        let _ = write!(cat, "/Names {names_obj} 0 R ");
+    }
+    if !st.catalog.is_empty() {
+        cat.push_str(&String::from_utf8_lossy(&st.catalog));
+        cat.push(' ');
+    }
+    if st.catalog_openaction != 0 {
+        let _ = write!(cat, "/OpenAction {} 0 R ", st.catalog_openaction);
+    }
+    cat.push_str(">>");
+    w.obj(catalog, &cat);
+    // Info
+    let info = w.alloc();
+    let mut inf = String::from("<< ");
+    inf.push_str(&String::from_utf8_lossy(&st.info));
+    if !has(&st.info, "/Producer") {
+        inf.push_str(" /Producer (InstanTeX)");
+    }
+    if !has(&st.info, "/Creator") {
+        inf.push_str(" /Creator (TeX)");
+    }
+    inf.push_str(" >>");
+    w.obj(info, &inf);
+    // Reserved object numbers that were never filled
+    for i in 0..w.offsets.len() {
+        if w.offsets[i] == 0 {
+            w.obj(i + 1, "null");
+        }
+    }
     let xref = w.buf.len();
-    let _ = IoWrite::write_fmt(&mut w.buf, format_args!( "xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1));
+    let _ = IoWrite::write_fmt(&mut w.buf, format_args!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1));
     for o in &w.offsets {
-        let _ = IoWrite::write_fmt(&mut w.buf, format_args!( "{:010} 00000 n \n", o));
+        let _ = IoWrite::write_fmt(&mut w.buf, format_args!("{:010} 00000 n \n", o));
     }
-    let _ = IoWrite::write_fmt(&mut w.buf, format_args!( "trailer\n<< /Size {} /Root {catalog} 0 R /Info << /Producer (InstanTeX) >> >>\nstartxref\n{xref}\n%%EOF\n", w.offsets.len() + 1));
+    let mut tr = format!("trailer\n<< /Size {} /Root {catalog} 0 R /Info {info} 0 R ", w.offsets.len() + 1);
+    if !st.trailer_id.is_empty() {
+        let _ = write!(tr, "/ID {} ", String::from_utf8_lossy(&st.trailer_id));
+    }
+    if !st.trailer.is_empty() {
+        tr.push_str(&String::from_utf8_lossy(&st.trailer));
+        tr.push(' ');
+    }
+    let _ = write!(tr, ">>\nstartxref\n{xref}\n%%EOF\n");
+    w.buf.extend_from_slice(tr.as_bytes());
     w.buf
+}
+
+fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {
+    let attr = im.attr.as_ref().map(|a| format!("{} ", String::from_utf8_lossy(a))).unwrap_or_default();
+    match &im.data {
+        crate::image::ImageData::Jpeg { data, components } => {
+            let cs = match components {
+                1 => "/DeviceGray",
+                4 => "/DeviceCMYK",
+                _ => "/DeviceRGB",
+            };
+            let decode = if *components == 4 { "/Decode [1 0 1 0 1 0 1 0] " } else { "" };
+            let d = format!("/Type /XObject /Subtype /Image {attr}/Width {} /Height {} /BitsPerComponent 8 /ColorSpace {cs} {decode}/Filter /DCTDecode", im.px_width, im.px_height);
+            w.begin(id);
+            let _ = IoWrite::write_fmt(&mut w.buf, format_args!("<< {d} /Length {} >>\nstream\n", data.len()));
+            w.buf.extend_from_slice(data);
+            w.buf.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+        crate::image::ImageData::Png { data, colorspace, bpc, colors, predictor, smask, .. } => {
+            let mut d = format!("/Type /XObject /Subtype /Image {attr}/Width {} /Height {} /BitsPerComponent {bpc} /ColorSpace {colorspace} ", im.px_width, im.px_height);
+            if *predictor {
+                let _ = write!(d, "/DecodeParms << /Predictor 15 /Colors {colors} /BitsPerComponent {bpc} /Columns {} >> ", im.px_width);
+            }
+            if let Some(sm) = smask {
+                let sid = w.alloc();
+                let sd = format!("/Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent {bpc} /ColorSpace /DeviceGray", im.px_width, im.px_height);
+                w.raw_stream(sid, &sd, sm, true);
+                let _ = write!(d, "/SMask {sid} 0 R ");
+            }
+            w.raw_stream(id, d.trim_end(), data, true);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Shipping-time traversal
+
+#[derive(Clone, Copy)]
+struct GlueSet {
+    sign: u8,
+    order: u8,
+    set: f64,
+}
+
+fn glue_step(b: GlueSet, g: &Glue, cur_glue: &mut f64, cur_g: &mut Scaled) -> Scaled {
+    let mut d = g.width - *cur_g;
+    if b.sign == STRETCHING {
+        if g.stretch_order == b.order {
+            *cur_glue += g.stretch as f64;
+            *cur_g = vet(b.set * *cur_glue).round() as Scaled;
+        }
+    } else if b.sign == SHRINKING && g.shrink_order == b.order {
+        *cur_glue -= g.shrink as f64;
+        *cur_g = vet(b.set * *cur_glue).round() as Scaled;
+    }
+    d += *cur_g;
+    d
+}
+
+/// Visits the whatsits of a box being shipped, in the order `hlist_out` and
+/// `vlist_out` meet them, with the position (h, v) where each is output, in
+/// sp, for the box placed with its reference point at (h0, v0) (`v0` is the
+/// baseline of an hbox and the top of a vbox plus its height, as in TeX).
+/// Leader boxes are visited once.
+pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+    match n {
+        Node::HList(b) => walk_h(b, h0, v0, f),
+        Node::VList(b) => walk_v(b, h0, v0, f),
+        _ => {}
+    }
+}
+
+fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+    let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
+    let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
+    for p in b.list.iter_mut() {
+        match p {
+            Node::HList(bx) => {
+                if !bx.list.is_empty() {
+                    let v = base_line + bx.shift;
+                    walk_h(bx, cur_h, v, f);
+                }
+                cur_h += bx.width;
+            }
+            Node::VList(bx) => {
+                if !bx.list.is_empty() {
+                    let v = base_line + bx.shift;
+                    walk_v(bx, cur_h, v, f);
+                }
+                cur_h += bx.width;
+            }
+            Node::Char { .. } | Node::Lig { .. } => {}
+            Node::Rule { width, .. } => cur_h += *width,
+            Node::Whatsit(w) => {
+                f(w, cur_h, base_line);
+                if let Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. } = w {
+                    cur_h += *width;
+                }
+            }
+            Node::Glue { glue: g, leader, .. } => {
+                let d = glue_step(gs, g, &mut cur_glue, &mut cur_g);
+                if let Some(l) = leader {
+                    walk_whatsits(l, cur_h, base_line, f);
+                }
+                cur_h += d;
+            }
+            Node::Kern { width, .. } | Node::Math { width, .. } => cur_h += *width,
+            _ => {}
+        }
+    }
+}
+
+fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+    let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
+    let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
+    let left_edge = cur_h;
+    let mut cur_v = cur_v - b.height;
+    for p in b.list.iter_mut() {
+        match p {
+            Node::HList(bx) => {
+                if bx.list.is_empty() {
+                    cur_v += bx.height + bx.depth;
+                } else {
+                    cur_v += bx.height;
+                    walk_h(bx, left_edge + bx.shift, cur_v, f);
+                    cur_v += bx.depth;
+                }
+            }
+            Node::VList(bx) => {
+                if bx.list.is_empty() {
+                    cur_v += bx.height + bx.depth;
+                } else {
+                    cur_v += bx.height;
+                    walk_v(bx, left_edge + bx.shift, cur_v, f);
+                    cur_v += bx.depth;
+                }
+            }
+            Node::Rule { height, depth, .. } => cur_v += *height + *depth,
+            Node::Whatsit(w) => {
+                if let Whatsit::PdfRefXForm { height, depth, .. } | Whatsit::PdfRefXImage { height, depth, .. } = w {
+                    let (ht, dp) = (*height, *depth);
+                    cur_v += ht;
+                    f(w, left_edge, cur_v);
+                    cur_v += dp;
+                } else {
+                    f(w, left_edge, cur_v);
+                }
+            }
+            Node::Glue { glue: g, leader, .. } => {
+                let d = glue_step(gs, g, &mut cur_glue, &mut cur_g);
+                if let Some(l) = leader {
+                    walk_whatsits(l, left_edge, cur_v, f);
+                }
+                cur_v += d;
+            }
+            Node::Kern { width, .. } => cur_v += *width,
+            _ => {}
+        }
+    }
 }

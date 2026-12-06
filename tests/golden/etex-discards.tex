@@ -1,0 +1,17 @@
+\tracingonline1 \showboxdepth 100 \showboxbreadth 1000
+\savingvdiscards=1
+\setbox1\vbox{\hrule height 10pt \vskip 5pt \penalty 7 \kern 3pt \hrule height 10pt \vskip 6pt \hrule height 10pt}
+\setbox2\vsplit1 to 12pt
+\showbox2 \showbox1
+\setbox3\vbox{\splitdiscards}\showbox3
+\setbox3\vbox{\splitdiscards}\showbox3
+\savingvdiscards=0
+\setbox1\vbox{\hrule height 10pt \vskip 5pt \penalty 7 \hrule height 10pt}
+\setbox2\vsplit1 to 12pt \setbox3\vbox{\splitdiscards}\showbox3
+\savingvdiscards=1
+\output={\setbox0\vbox{\pagediscards}\showbox0 \shipout\box255}
+\vsize 50pt \hsize 100pt
+\hrule height 30pt \vskip 10pt \kern 5pt \penalty -10000 \vskip 7pt \penalty 3 \kern 2pt \hrule height 10pt
+\penalty-10000
+\showthe\savingvdiscards
+\end

@@ -109,6 +109,18 @@ pub fn x_over_n(x: Scaled, n: i32, err: &mut bool) -> (Scaled, Scaled) {
 }
 
 /// x*n/d with a 64-bit intermediate, matching TeX's result; returns (q, remainder).
+/// pdfTeX's `round_xn_over_d`: x*n/d, rounded.
+pub fn round_xn_over_d(x: Scaled, n: i32, d: i32) -> Scaled {
+    let neg = (x < 0) != (n < 0);
+    let a = (x as i64).abs() * (n as i64).abs();
+    let d = d as i64;
+    let mut u = a / d;
+    if 2 * (a % d) >= d {
+        u += 1;
+    }
+    (if neg { -u } else { u }) as Scaled
+}
+
 pub fn xn_over_d(x: Scaled, n: i32, d: i32, err: &mut bool) -> (Scaled, Scaled) {
     let positive = x >= 0;
     let xa = (x as i64).abs();

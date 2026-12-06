@@ -4,6 +4,7 @@
 use crate::arith::*;
 use crate::engine::Engine;
 use crate::eqtb::{dimen, glue, int};
+use std::rc::Rc;
 use crate::maincontrol::EXACTLY;
 use crate::node::*;
 use crate::tfm::{Font, KERN_FLAG, LIG_TAG, NON_ADDRESS, NON_CHAR, STOP_FLAG};
@@ -21,6 +22,9 @@ struct Active {
     line_number: i32,
     total_demerits: i32,
     break_node: Option<usize>,
+    /// e-TeX's `active_short` and `active_glue` (\lastlinefit).
+    short: Scaled,
+    glue: Scaled,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +50,10 @@ struct Lb {
     minimum_demerits: i32,
     best_place: [Option<usize>; 4],
     best_pl_line: [i32; 4],
+    do_last_line_fit: bool,
+    fill_width: [Scaled; 3],
+    best_pl_short: [Scaled; 4],
+    best_pl_glue: [Scaled; 4],
     disc_width: Scaled,
     easy_line: i32,
     last_special_line: i32,
@@ -106,7 +114,7 @@ impl Engine {
     }
 
     /// TeX's `line_break` (§815). The current list is the horizontal list of the paragraph.
-    pub fn line_break(&mut self, final_widow_penalty: i32) {
+    pub fn line_break(&mut self, d: bool) {
         self.pack_begin_line = self.cur_list.mode_line;
         // §816
         let mut list = std::mem::take(&mut self.cur_list.list);
@@ -135,6 +143,10 @@ impl Engine {
             minimum_demerits: AWFUL_BAD,
             best_place: [None; 4],
             best_pl_line: [0; 4],
+            do_last_line_fit: false,
+            fill_width: [0; 3],
+            best_pl_short: [0; 4],
+            best_pl_glue: [0; 4],
             disc_width: 0,
             easy_line: 0,
             last_special_line: 0,
@@ -166,6 +178,15 @@ impl Engine {
         lb.background[2 + ls.stretch_order as usize] += ls.stretch;
         lb.background[2 + rs.stretch_order as usize] += rs.stretch;
         lb.background[6] = ls.shrink + rs.shrink;
+        // e-TeX: check for special treatment of the last line
+        if self.eq.int[int::LAST_LINE_FIT] > 0 {
+            if let Some(Node::Glue { glue: q, .. }) = list.last() {
+                if q.stretch > 0 && q.stretch_order > NORMAL && lb.background[3] == 0 && lb.background[4] == 0 && lb.background[5] == 0 {
+                    lb.do_last_line_fit = true;
+                    lb.fill_width[(q.stretch_order - 1) as usize] = q.stretch;
+                }
+            }
+        }
 
         // §848
         let hsize = self.eq.dimen[dimen::HSIZE];
@@ -244,7 +265,7 @@ impl Engine {
                 }
             }
             lb.active.clear();
-            lb.active.push(Entry::Active(Active { fitness: DECENT_FIT, hyphenated: false, line_number: prev_graf + 1, total_demerits: 0, break_node: None }));
+            lb.active.push(Entry::Active(Active { fitness: DECENT_FIT, hyphenated: false, line_number: prev_graf + 1, total_demerits: 0, break_node: None, short: 0, glue: 0 }));
             lb.active_width = lb.background;
             lb.passive.clear();
             lb.printed_node = -1;
@@ -271,6 +292,9 @@ impl Engine {
                             lb.cur_lang = *lang as u8;
                             lb.l_hyf = *lhm as usize;
                             lb.r_hyf = *rhm as usize;
+                        }
+                        if let Some((ww, _, _)) = w.ref_dims() {
+                            lb.active_width[1] += ww;
                         }
                     }
                     Node::Glue { glue: g, .. } => {
@@ -404,6 +428,16 @@ impl Engine {
         if tracing {
             self.end_diagnostic(true, lb.diag_old);
         }
+        if lb.do_last_line_fit {
+            // e-TeX: adjust the final line of the paragraph
+            let a = lb.active_at(best.0).clone();
+            if a.short == 0 {
+                lb.do_last_line_fit = false;
+            } else if let Some(Node::Glue { glue: q, .. }) = list.last_mut() {
+                q.width += a.short - a.glue;
+                q.stretch = 0;
+            }
+        }
         // §878
         let mut breaks = Vec::new();
         let mut q = lb.active_at(best.0).break_node;
@@ -412,7 +446,7 @@ impl Engine {
             q = lb.passive[k].prev_break;
         }
         breaks.reverse();
-        self.post_line_break(&lb, list, &breaks, best.1, final_widow_penalty, ls, rs);
+        self.post_line_break(&lb, list, &breaks, best.1, d, ls, rs);
         self.pack_begin_line = 0;
     }
 
@@ -532,6 +566,8 @@ impl Engine {
                                 line_number: lb.best_pl_line[fit_class] + 1,
                                 total_demerits: lb.minimal_demerits[fit_class],
                                 break_node: Some(pidx),
+                                short: if lb.do_last_line_fit { lb.best_pl_short[fit_class] } else { 0 },
+                                glue: if lb.do_last_line_fit { lb.best_pl_glue[fit_class] } else { 0 },
                             };
                             if lb.tracing {
                                 // §846
@@ -546,6 +582,12 @@ impl Engine {
                                 }
                                 self.print(" t=");
                                 self.print_int(a.total_demerits as i64);
+                                if lb.do_last_line_fit {
+                                    self.print(" s=");
+                                    self.print_scaled(a.short);
+                                    self.print(if cur_p >= list.len() { " a=" } else { " g=" });
+                                    self.print_scaled(a.glue);
+                                }
                                 self.print(" -> @@");
                                 match lb.passive[pidx].prev_break {
                                     None => self.print_char(b'0'),
@@ -589,12 +631,25 @@ impl Engine {
             }
             // §851
             let mut artificial_demerits = false;
-            let shortfall = line_width - cur_active_width[1];
+            let mut shortfall = line_width - cur_active_width[1];
             let b;
             let fit_class;
-            if shortfall > 0 {
+            let mut g: Scaled = 0;
+            // e-TeX: the last line of a paragraph may be adjusted (`goto found`)
+            let mut found = None;
+            if shortfall > 0 && lb.do_last_line_fit && cur_p >= list.len() && (cur_active_width[3] != 0 || cur_active_width[4] != 0 || cur_active_width[5] != 0) {
+                found = self.last_line_computations(lb, r, &cur_active_width, shortfall);
+            }
+            if let Some((bb, fc, gg)) = found {
+                b = bb;
+                fit_class = fc;
+                g = gg;
+            } else if shortfall > 0 {
                 // §852
                 if cur_active_width[3] != 0 || cur_active_width[4] != 0 || cur_active_width[5] != 0 {
+                    if lb.do_last_line_fit {
+                        shortfall = 0;
+                    }
                     b = 0;
                     fit_class = DECENT_FIT;
                 } else if shortfall > 7230584 && cur_active_width[2] < 1663497 {
@@ -620,6 +675,19 @@ impl Engine {
                     b = badness(-shortfall, cur_active_width[6]);
                 }
                 fit_class = if b > 12 { TIGHT_FIT } else { DECENT_FIT };
+            }
+            if found.is_none() && lb.do_last_line_fit {
+                // adjust the additional data for the last line
+                if cur_p >= list.len() {
+                    shortfall = 0;
+                }
+                g = if shortfall > 0 {
+                    cur_active_width[2]
+                } else if shortfall < 0 {
+                    cur_active_width[6]
+                } else {
+                    0
+                };
             }
             let node_r_stays_active;
             let mut deactivate = false;
@@ -678,6 +746,10 @@ impl Engine {
                     lb.minimal_demerits[fit_class] = d;
                     lb.best_place[fit_class] = ar.break_node;
                     lb.best_pl_line[fit_class] = l;
+                    if lb.do_last_line_fit {
+                        lb.best_pl_short[fit_class] = shortfall;
+                        lb.best_pl_glue[fit_class] = g;
+                    }
                     if d < lb.minimum_demerits {
                         lb.minimum_demerits = d;
                     }
@@ -719,6 +791,58 @@ impl Engine {
                     lb.active.remove(r);
                 }
             }
+        }
+    }
+
+    /// e-TeX's "Perform computations for last line and goto found": returns
+    /// the badness, fitness class and adjustment, or None to fall through.
+    fn last_line_computations(&mut self, lb: &Lb, r: usize, caw: &[Scaled; 7], shortfall: Scaled) -> Option<(i32, usize, Scaled)> {
+        let a = lb.active_at(r);
+        if a.short == 0 || a.glue <= 0 {
+            return None;
+        }
+        if caw[3] != lb.fill_width[0] || caw[4] != lb.fill_width[1] || caw[5] != lb.fill_width[2] {
+            return None;
+        }
+        let mut g = if a.short > 0 { caw[2] } else { caw[6] };
+        if g <= 0 {
+            return None;
+        }
+        let mut err = false;
+        g = crate::etex::fract(g, a.short, a.glue, MAX_DIMEN, &mut err);
+        let llf = self.eq.int[int::LAST_LINE_FIT];
+        if llf < 1000 {
+            g = crate::etex::fract(g, llf, 1000, MAX_DIMEN, &mut err);
+        }
+        if err {
+            g = if a.short > 0 { MAX_DIMEN } else { -MAX_DIMEN };
+        }
+        if g > 0 {
+            if g > shortfall {
+                g = shortfall;
+            }
+            if g > 7230584 && caw[2] < 1663497 {
+                return Some((INF_BAD, VERY_LOOSE_FIT, g));
+            }
+            let b = badness(g, caw[2]);
+            let fc = if b > 12 {
+                if b > 99 {
+                    VERY_LOOSE_FIT
+                } else {
+                    LOOSE_FIT
+                }
+            } else {
+                DECENT_FIT
+            };
+            Some((b, fc, g))
+        } else if g < 0 {
+            if -g > caw[6] {
+                g = -caw[6];
+            }
+            let b = badness(-g, caw[6]);
+            Some((b, if b > 12 { TIGHT_FIT } else { DECENT_FIT }, g))
+        } else {
+            None
         }
     }
 
@@ -813,7 +937,7 @@ impl Engine {
 
     /// TeX's `post_line_break` (§877).
     #[allow(clippy::too_many_arguments)]
-    fn post_line_break(&mut self, lb: &Lb, mut list: Vec<Node>, breaks: &[usize], best_line: i32, final_widow_penalty: i32, ls: Glue, rs: Glue) {
+    fn post_line_break(&mut self, lb: &Lb, mut list: Vec<Node>, breaks: &[usize], best_line: i32, d: bool, ls: Glue, rs: Glue) {
         let prev_graf = self.cur_list.prev_graf;
         let mut cur_line = prev_graf + 1;
         let mut pos = 0usize;
@@ -886,24 +1010,40 @@ impl Engine {
                 }
             };
             self.adjust_tail = Some(Vec::new());
+            self.pre_adjust_tail = Some(Vec::new());
             let mut bx = self.hpack(line, cur_width, EXACTLY);
             bx.shift = cur_indent;
             let adj = self.adjust_tail.take().unwrap_or_default();
+            let pre = self.pre_adjust_tail.take().unwrap_or_default();
             // §888
             let node = Node::HList(Box::new(bx));
             if k + 1 == breaks.len() {
                 last_box = Some(node.clone());
             }
+            self.cur_list.list.extend(pre);
             self.append_to_vlist(node);
             self.cur_list.list.extend(adj);
             // §890
             if cur_line + 1 != best_line {
-                let mut pen = self.eq.int[int::INTER_LINE_PENALTY];
-                if cur_line == prev_graf + 1 {
-                    pen += self.eq.int[int::CLUB_PENALTY];
+                // e-TeX's penalty arrays take the place of the single values.
+                let pick = |a: &Option<Rc<Vec<i32>>>, r: i32| -> Option<i32> {
+                    a.as_ref().map(|q| {
+                        let r = r.min(q[0]);
+                        q[r.max(0) as usize]
+                    })
+                };
+                let pens = &self.eq.etex_pens;
+                let mut pen = pick(&pens[crate::eqtb::INTER_LINE_PENALTIES], cur_line).unwrap_or(self.eq.int[int::INTER_LINE_PENALTY]);
+                match pick(&pens[crate::eqtb::CLUB_PENALTIES], cur_line - prev_graf) {
+                    Some(p) => pen += p,
+                    None if cur_line == prev_graf + 1 => pen += self.eq.int[int::CLUB_PENALTY],
+                    None => {}
                 }
-                if cur_line + 2 == best_line {
-                    pen += final_widow_penalty;
+                let wq = if d { crate::eqtb::DISPLAY_WIDOW_PENALTIES } else { crate::eqtb::WIDOW_PENALTIES };
+                match pick(&pens[wq], best_line - cur_line - 1) {
+                    Some(p) => pen += p,
+                    None if cur_line + 2 == best_line => pen += self.eq.int[if d { int::DISPLAY_WIDOW_PENALTY } else { int::WIDOW_PENALTY }],
+                    None => {}
                 }
                 if disc_break {
                     pen += self.eq.int[int::BROKEN_PENALTY];

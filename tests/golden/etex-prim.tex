@@ -1,0 +1,17 @@
+\tracingonline1
+\let\oldrelax\relax
+{\def\relax{redefined}\edef\x{\pdfprimitive\relax}\show\x}
+\def\message#1{NOT}
+\pdfprimitive\message{real message}
+\let\message\undefined
+\setbox0\vbox{\def\par{PAR}\hsize 100pt a\pdfprimitive\par b\endgraf}
+\showbox0
+{\def\count{X}\pdfprimitive\count1=5 \showthe\pdfprimitive\count1}
+\pdfprimitive\undefinedprimitivething
+\count2=\pdfprimitive\numexpr 3+4\relax \showthe\count2
+\edef\y{\pdfprimitive\jobname}\show\y
+\showthe\pdfprimitive\hsize
+\def\hsize{H}\dimen0=\pdfprimitive\hsize \showthe\dimen0
+\show\pdfprimitive
+\pdfprimitive\show\pdfprimitive
+\end

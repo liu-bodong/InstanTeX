@@ -57,6 +57,8 @@ pub struct BoxNode {
     pub glue_order: u8,
     pub glue_sign: u8,
     pub glue_set: f64,
+    /// e-TeX's `box_lr`: 0, `REVERSED` or `DLIST` (a box made in display math mode).
+    pub lr: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -65,8 +67,70 @@ pub enum Whatsit {
     Write { stream: i32, toks: TokList },
     Close { stream: i32 },
     Special { toks: TokList },
+    /// pdfTeX's `\special shipout`: expanded when shipped.
+    LateSpecial { toks: TokList },
     Language { lang: i32, lhm: u8, rhm: u8 },
+    /// \pdfliteral; `late` (`shipout`) data is expanded when shipped.
+    PdfLiteral { mode: u8, late: bool, data: PdfData },
+    PdfColorStack { stack: i32, cmd: u8, data: Option<PdfData> },
+    PdfSetMatrix { data: PdfData },
+    PdfSave,
+    PdfRestore,
+    PdfRefObj { n: i32 },
+    PdfRefXForm { n: i32, width: Scaled, height: Scaled, depth: Scaled },
+    PdfRefXImage { n: i32, width: Scaled, height: Scaled, depth: Scaled },
+    /// Rule dimensions are `NULL_FLAG` when running (taken from the enclosing box).
+    PdfAnnot { n: i32, width: Scaled, height: Scaled, depth: Scaled, data: PdfData },
+    /// `user` when the action is `user {...}` text, which then includes /Subtype and /A.
+    PdfStartLink { n: i32, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, action: PdfData, user: bool },
+    PdfEndLink,
+    /// `n` is the destination's object number; `kind` is a `PDF_DEST_*` code.
+    PdfDest { n: i32, kind: u8, zoom: Option<i32>, width: Scaled, height: Scaled, depth: Scaled },
+    PdfThread { start: bool, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, id: PdfData },
+    PdfEndThread,
+    PdfSavePos,
+    PdfSnapRefPoint,
+    PdfSnapY { comp: bool, glue: Glue, ratio: i32 },
+    /// \pdfinterwordspaceon/off, \pdffakespace, \pdfrunninglinkoff/on (by extension code).
+    PdfSimple { code: u32 },
 }
+
+impl Whatsit {
+    /// Width, height and depth of a \pdfrefxform or \pdfrefximage node,
+    /// the only whatsits pdfTeX gives dimensions.
+    pub fn ref_dims(&self) -> Option<(Scaled, Scaled, Scaled)> {
+        match self {
+            Whatsit::PdfRefXForm { width, height, depth, .. } | Whatsit::PdfRefXImage { width, height, depth, .. } => Some((*width, *height, *depth)),
+            _ => None,
+        }
+    }
+}
+
+/// Text attached to a pdfTeX whatsit: tokens until shipped, then a string.
+#[derive(Clone, Debug)]
+pub enum PdfData {
+    Toks(TokList),
+    Str(Vec<u8>),
+}
+
+pub const PDF_DEST_XYZ: u8 = 0;
+pub const PDF_DEST_FIT: u8 = 1;
+pub const PDF_DEST_FITH: u8 = 2;
+pub const PDF_DEST_FITV: u8 = 3;
+pub const PDF_DEST_FITB: u8 = 4;
+pub const PDF_DEST_FITBH: u8 = 5;
+pub const PDF_DEST_FITBV: u8 = 6;
+pub const PDF_DEST_FITR: u8 = 7;
+
+/// \pdfliteral modes.
+pub const SET_ORIGIN: u8 = 0;
+pub const DIRECT_PAGE: u8 = 1;
+pub const DIRECT_ALWAYS: u8 = 2;
+
+pub const COLORSTACK_SET: u8 = 0;
+pub const COLORSTACK_PUSH: u8 = 1;
+pub const COLORSTACK_POP: u8 = 2;
+pub const COLORSTACK_CURRENT: u8 = 3;
 
 #[derive(Clone, Debug)]
 pub enum Node {
@@ -76,8 +140,10 @@ pub enum Node {
     VList(Box<BoxNode>),
     Rule { width: Scaled, height: Scaled, depth: Scaled },
     Ins { number: u16, height: Scaled, depth: Scaled, split_top: Glue, float_cost: i32, list: Vec<Node> },
-    Mark { toks: TokList },
-    Adjust { list: Vec<Node> },
+    /// `class` is e-TeX's mark class (0 for \mark).
+    Mark { class: u16, toks: TokList },
+    /// `pre` is pdfTeX's `\vadjust pre`.
+    Adjust { list: Vec<Node>, pre: bool },
     Disc { pre: Vec<Node>, post: Vec<Node>, replace: u16 },
     Whatsit(Whatsit),
     Math { subtype: u8, width: Scaled },
@@ -119,6 +185,8 @@ pub const ACCENT_NOAD: u8 = 28;
 pub const VCENTER_NOAD: u8 = 29;
 pub const LEFT_NOAD: u8 = 30;
 pub const RIGHT_NOAD: u8 = 31;
+/// The `subtype` of a right noad that represents e-TeX's \middle (and its `chr`).
+pub const MIDDLE_NOAD: u8 = 1;
 pub const LIMITS: u8 = 1;
 pub const NO_LIMITS: u8 = 2;
 pub const DEFAULT_CODE: Scaled = 0o10000000000;
@@ -243,6 +311,36 @@ impl Node {
         }
     }
 }
+
+impl Node {
+    /// TeX's node `type` (§133–§159, §682–§688); `None` for a character node.
+    pub fn tex_type(&self) -> Option<u8> {
+        Some(match self {
+            Node::Char { .. } => return None,
+            Node::HList(_) => 0,
+            Node::VList(_) => 1,
+            Node::Rule { .. } => 2,
+            Node::Ins { .. } => 3,
+            Node::Mark { .. } => 4,
+            Node::Adjust { .. } => 5,
+            Node::Lig { .. } => 6,
+            Node::Disc { .. } => 7,
+            Node::Whatsit(_) => 8,
+            Node::Math { .. } => 9,
+            Node::Glue { .. } => 10,
+            Node::Kern { .. } => 11,
+            Node::Penalty(_) => 12,
+            Node::Unset(_) => 13,
+            Node::Style(_) => 14,
+            Node::Choice(_) => 15,
+            Node::Noad(n) => n.kind,
+            Node::Fraction(_) => 25,
+        })
+    }
+}
+
+pub const REVERSED: u8 = 1;
+pub const DLIST: u8 = 2;
 
 pub fn new_null_box() -> BoxNode {
     BoxNode::default()

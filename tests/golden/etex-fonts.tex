@@ -1,0 +1,10 @@
+\tracingonline1 \showboxdepth 100 \showboxbreadth 1000
+\font\a=cmr10 \letterspacefont\b\a 100
+\setbox0\hbox{\b AV fi}\showbox0
+\showthe\fontname\b \show\b
+\letterspacefont\c\a -50 nolig \setbox0\hbox{\c fi}\showbox0
+\pdfcopyfont\d\a \setbox0\hbox{\d fi}\showbox0 \show\d
+\font\e=cmr10 \show\e
+\hyphenchar\d=`- \showthe\hyphenchar\d \showthe\hyphenchar\a
+\showthe\fontdimen6\b
+\end
