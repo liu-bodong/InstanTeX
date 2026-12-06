@@ -26,7 +26,7 @@ pub const ACC_KERN: u8 = 2;
 pub const BEFORE: u8 = 0;
 pub const AFTER: u8 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Glue {
     pub width: Scaled,
     pub stretch: Scaled,
@@ -47,7 +47,7 @@ impl Glue {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct BoxNode {
     pub width: Scaled,
     pub depth: Scaled,
@@ -61,7 +61,7 @@ pub struct BoxNode {
     pub lr: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum Whatsit {
     Open { stream: u8, name: Vec<u8> },
     Write { stream: i32, toks: TokList },
@@ -107,7 +107,7 @@ impl Whatsit {
 }
 
 /// Text attached to a pdfTeX whatsit: tokens until shipped, then a string.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum PdfData {
     Toks(TokList),
     Str(Vec<u8>),
@@ -132,7 +132,7 @@ pub const COLORSTACK_PUSH: u8 = 1;
 pub const COLORSTACK_POP: u8 = 2;
 pub const COLORSTACK_CURRENT: u8 = 3;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum Node {
     Char { font: u16, ch: u16 },
     Lig { font: u16, ch: u16, orig: Vec<u16>, subtype: u8 },
@@ -160,7 +160,7 @@ pub enum Node {
     Fraction(Box<Fraction>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Unset {
     pub b: BoxNode,
     pub span: u8,
@@ -198,7 +198,7 @@ pub const SCRIPT_SCRIPT_STYLE: u8 = 6;
 pub const CRAMPED: u8 = 1;
 
 /// A noad field (§681).
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub enum Field {
     #[default]
     Empty,
@@ -214,7 +214,7 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Delim {
     pub small_fam: u8,
     pub small_char: u8,
@@ -230,7 +230,7 @@ impl Delim {
 
 /// Every noad except fractions. `delim` is the left delimiter of a radical
 /// or the delimiter of a \left/\right; `accent` is the accent character.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Noad {
     pub kind: u8,
     pub subtype: u8,
@@ -252,7 +252,7 @@ impl Noad {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Fraction {
     pub thickness: Scaled,
     pub numerator: Field,

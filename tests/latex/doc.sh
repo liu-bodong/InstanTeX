@@ -1,0 +1,29 @@
+#!/bin/sh
+# Typesets LaTeX documents with pdflatex and with InstanTeX (from its own
+# pdflatex format, built into a temporary cache) and compares the logs,
+# ignoring the banner, pdfTeX's font map line and the closing statistics.
+#   tests/latex/doc.sh [N]   shows the first N lines of a mismatch
+here=$(cd "$(dirname "$0")" && pwd)
+bin=${INSTANTEX:-$here/../../target/release/instantex}
+work=$(mktemp -d)
+export INSTANTEX_CACHE="$work/cache"
+fail=0
+norm() {
+  sed -e '1,/^\*\*/d' -e '/^Here is how much/,$d' -e '/^Output written on/,$d' "$1" | sed -e 's/ *$//'
+}
+for doc in hello bench; do
+  mkdir -p "$work/$doc/ref"
+  cp "$here/$doc.tex" "$work/$doc/" && cp "$here/$doc.tex" "$work/$doc/ref/"
+  # Twice, so that cross-references come from the .aux file.
+  (cd "$work/$doc/ref" && for i in 1 2; do pdflatex -interaction=nonstopmode "$doc" </dev/null >/dev/null 2>&1; done)
+  (cd "$work/$doc" && for i in 1 2; do "$bin" --quiet --latex "$doc" </dev/null >/dev/null 2>&1; done)
+  norm "$work/$doc/ref/$doc.log" > "$work/$doc/a.txt"
+  norm "$work/$doc/$doc.log" > "$work/$doc/b.txt"
+  if diff "$work/$doc/a.txt" "$work/$doc/b.txt" > "$work/$doc/d.txt"; then
+    echo "PASS latex $doc ($(wc -l < "$work/$doc/a.txt") log lines)"
+  else
+    echo "FAIL latex $doc ($work/$doc)"; head -"${1:-40}" "$work/$doc/d.txt"; fail=1
+  fi
+done
+[ $fail = 0 ] && rm -rf "$work"
+exit $fail

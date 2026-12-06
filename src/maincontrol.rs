@@ -136,6 +136,7 @@ impl Engine {
             }
             STOP if v => {
                 if self.its_all_over() {
+                    self.dump_requested = self.cur_chr == 1;
                     return false;
                 }
             }
@@ -1693,6 +1694,8 @@ impl Engine {
             let data = std::mem::take(&mut self.write_files[j]);
             let path = self.finder.cwd.join(String::from_utf8_lossy(&name).as_ref());
             let _ = std::fs::write(&path, &data);
+            // A later \input of the file must see what was just written.
+            self.file_cache.remove(&path);
             self.output_files.push((name, data));
             self.write_open[j] = false;
         }

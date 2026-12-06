@@ -365,7 +365,7 @@ impl Engine {
         let save_scanner_status = self.scanner_status;
         let save_warning_index = self.warning_index;
         self.warning_index = self.cur_cs;
-        let mac = self.cur_mac.clone().expect("macro_call without macro");
+        let mac = self.cur_mac().expect("macro_call without macro");
         let toks = &mac.toks;
         let mut r = 0usize;
         let mut n = 0usize;
@@ -522,11 +522,11 @@ impl Engine {
                 // found:
                 if s.is_some() {
                     // §400: tidy up the parameter
-                    let cur = std::mem::take(&mut self.scan_buf);
-                    let list: Vec<Token> = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
-                        cur[1..cur.len() - 1].to_vec()
+                    let cur = &self.scan_buf;
+                    let list: TokList = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
+                        Rc::from(&cur[1..cur.len() - 1])
                     } else {
-                        cur
+                        Rc::from(&cur[..])
                     };
                     if self.eq.int[int::TRACING_MACROS] > 0 {
                         let old = self.begin_diagnostic();
@@ -537,7 +537,7 @@ impl Engine {
                         self.show_token_list(&list, 1000);
                         self.end_diagnostic(false, old);
                     }
-                    pstack.push(Rc::from(list));
+                    pstack.push(list);
                     n += 1;
                 }
                 s = None;
@@ -555,7 +555,7 @@ impl Engine {
         self.param_stack.extend(pstack);
         let _ = n;
         let body_start = mac.body;
-        let list: TokList = Rc::from(&mac.toks[..]);
+        let list: TokList = mac.toks.clone();
         self.begin_macro(list, body_start, ps, self.warning_index);
         self.scanner_status = save_scanner_status;
         self.warning_index = save_warning_index;
@@ -646,7 +646,7 @@ impl Engine {
         if self.cur_cmd >= CALL && self.cur_cmd <= LONG_OUTER_CALL {
             self.print_char(b':');
             self.print_ln();
-            if let Some(m) = self.cur_mac.clone() {
+            if let Some(m) = self.cur_mac() {
                 let t = m.toks.clone();
                 self.token_show(&t);
             }

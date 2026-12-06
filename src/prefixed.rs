@@ -42,7 +42,7 @@ impl Engine {
     /// The meaning of the current token, for `\let`.
     pub fn cur_meaning(&self) -> Meaning {
         match self.cur_cmd {
-            CALL..=LONG_OUTER_CALL => match &self.cur_mac {
+            CALL..=LONG_OUTER_CALL => match self.cur_mac_ref() {
                 Some(m) => Meaning::Macro(m.clone()),
                 None => Meaning::Undefined,
             },
@@ -124,7 +124,7 @@ impl Engine {
                 self.get_r_token();
                 let p = self.cur_cs;
                 let (toks, body) = self.scan_toks(true, e);
-                let m = Macro { long: a & 1 != 0, outer: a & 2 != 0, protected, toks, body };
+                let m = Macro { long: a & 1 != 0, outer: a & 2 != 0, protected, toks: Rc::from(toks), body };
                 self.define_cs(p, Meaning::Macro(Rc::new(m)), global);
             }
             LET => {
@@ -196,7 +196,7 @@ impl Engine {
                 self.get_r_token();
                 let p = self.cur_cs;
                 let toks = self.read_toks(n, p, j);
-                let m = Macro { long: false, outer: false, protected: false, body: 1, toks: std::iter::once(Token::Char(END_MATCH, 0)).chain(toks).collect() };
+                let m = Macro { long: false, outer: false, protected: false, body: 1, toks: std::iter::once(Token::Char(END_MATCH, 0)).chain(toks).collect::<Vec<_>>().into() };
                 self.define_cs(p, Meaning::Macro(Rc::new(m)), global);
             }
             TOKS_REGISTER | ASSIGN_TOKS => {
@@ -431,7 +431,21 @@ impl Engine {
             }
             HYPH_DATA => {
                 if self.cur_chr == 1 {
-                    self.new_patterns();
+                    if self.ini_version {
+                        self.new_patterns();
+                    } else {
+                        // §1252
+                        self.print_err("Patterns can be loaded only by INITEX");
+                        self.help = Vec::new();
+                        self.error();
+                        loop {
+                            self.get_token();
+                            if self.cur_cmd == crate::cmd::RIGHT_BRACE || self.stop_requested {
+                                break;
+                            }
+                        }
+                        return;
+                    }
                 } else {
                     self.new_hyph_exceptions();
                 }
@@ -875,7 +889,7 @@ impl Engine {
                     out.push(if c == b' ' { SPACE_TOKEN } else { Token::Char(OTHER_CHAR, c as u32) });
                 }
             } else {
-                self.input.push(InputLevel::File(f));
+                self.input.push(InputLevel::File(Box::new(f)));
                 let depth = self.input.len();
                 loop {
                     self.get_token();

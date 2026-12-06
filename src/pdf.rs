@@ -46,13 +46,17 @@ struct MapEntry {
     pfb: Option<String>,
 }
 
-fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
-    let mut m = HashMap::new();
-    let path = finder.find("pdftex.map", "", "fonts/map").or_else(|| {
+/// Where pdfTeX's font map is.
+pub fn map_file_path(finder: &FileFinder) -> Option<PathBuf> {
+    finder.find("pdftex.map", "", "fonts/map").or_else(|| {
         let p = PathBuf::from("/var/lib/texmf/fonts/map/pdftex/updmap/pdftex.map");
         p.is_file().then_some(p)
-    });
-    let Some(path) = path else { return m };
+    })
+}
+
+fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
+    let mut m = HashMap::new();
+    let Some(path) = map_file_path(finder) else { return m };
     let Ok(data) = std::fs::read_to_string(path) else { return m };
     for line in data.lines() {
         let line = line.trim();

@@ -102,7 +102,9 @@ pub struct Engine {
     pub cur_chr: u32,
     pub cur_cs: u32,
     pub cur_tok: Token,
-    pub cur_mac: Option<Rc<Macro>>,
+    /// The control sequence whose macro meaning `cur_cmd` refers to (TeX keeps
+    /// the macro's pointer in `cur_chr`).
+    pub cur_mac_cs: u32,
     // --- scanning results
     pub cur_val: i32,
     pub cur_val_level: u8,
@@ -159,6 +161,14 @@ pub struct Engine {
     pub deletions_allowed: bool,
     pub stop_requested: bool,
     pub fatal: Option<String>,
+    /// Whether this is INITEX (no format loaded): `\patterns` and `\dump` work.
+    pub ini_version: bool,
+    /// The job ended with `\dump` rather than `\end`.
+    pub dump_requested: bool,
+    /// TeX's `format_ident`, shown in the log banner.
+    pub format_ident: Vec<u8>,
+    /// pdfTeX's `{pdftex.map}` note has been printed.
+    pub map_file_reported: bool,
     // --- output
     pub finder: FileFinder,
     pub shipped: Vec<crate::page::ShippedPage>,
@@ -248,7 +258,7 @@ impl Engine {
             cur_chr: 0,
             cur_cs: 0,
             cur_tok: Token::Char(0, 0),
-            cur_mac: None,
+            cur_mac_cs: 0,
             cur_val: 0,
             cur_val_level: 0,
             cur_glue: Glue::ZERO,
@@ -293,6 +303,10 @@ impl Engine {
             interaction: Interaction::NonStop,
             error_count: 0,
             history_errors: 0,
+            ini_version: true,
+            dump_requested: false,
+            map_file_reported: false,
+            format_ident: b" (INITEX)".to_vec(),
             deletions_allowed: true,
             stop_requested: false,
             fatal: None,
@@ -434,7 +448,7 @@ impl Engine {
         }
     }
 
-    fn fix_date_and_time(&mut self) {
+    pub(crate) fn fix_date_and_time(&mut self) {
         let secs = std::env::var("SOURCE_DATE_EPOCH")
             .ok()
             .and_then(|s| s.parse::<i64>().ok())
@@ -510,7 +524,19 @@ impl Engine {
         &self.eq.meaning[cs as usize]
     }
 
-    /// Sets `cur_cmd`/`cur_chr`/`cur_mac` from the meaning of `cs`.
+    /// The macro that `cur_cmd` (a call command) refers to.
+    pub fn cur_mac_ref(&self) -> Option<&Rc<Macro>> {
+        match self.eq.meaning.get(self.cur_mac_cs as usize) {
+            Some(Meaning::Macro(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn cur_mac(&self) -> Option<Rc<Macro>> {
+        self.cur_mac_ref().cloned()
+    }
+
+    /// Sets `cur_cmd`/`cur_chr`/`cur_mac_cs` from the meaning of `cs`.
     #[inline]
     pub fn set_cmd_from_cs(&mut self, cs: u32) {
         match &self.eq.meaning[cs as usize] {
@@ -525,7 +551,7 @@ impl Engine {
             Meaning::Macro(m) => {
                 self.cur_cmd = CALL + (m.long as u8) + 2 * (m.outer as u8);
                 self.cur_chr = 0;
-                self.cur_mac = Some(m.clone());
+                self.cur_mac_cs = cs;
             }
         }
     }

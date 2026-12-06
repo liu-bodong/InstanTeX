@@ -910,7 +910,7 @@ impl Engine {
                     loop {
                         self.get_next();
                         if self.cur_cmd >= CALL && self.cur_cmd <= LONG_OUTER_CALL {
-                            if self.cur_mac.as_ref().map_or(false, |m| m.protected) {
+                            if self.cur_mac_ref().map_or(false, |m| m.protected) {
                                 self.cur_cmd = RELAX;
                                 self.cur_chr = NO_EXPAND_FLAG;
                             }
