@@ -6,8 +6,9 @@ const FRACTION_ONE: i32 = 0o2000000000;
 const FRACTION_FOUR: i32 = 0o10000000000;
 const EL_GORDO: i32 = 0o17777777777;
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Randoms {
+    #[serde(with = "crate::rawvec::array")]
     randoms: [i32; 55],
     j: usize,
 }

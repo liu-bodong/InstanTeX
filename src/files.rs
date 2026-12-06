@@ -3,15 +3,105 @@
 //! Files are looked up first relative to the working directory, then in the
 //! TeX trees listed in the `ls-R` databases (the same databases kpathsea uses).
 
-use crate::fxhash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The names in the `ls-R` databases, as one sorted table that is read from
+/// a cache file in a single read and searched in place: a full TeX Live has a
+/// quarter of a million files, too many to put in a hash table on every run.
 #[derive(Default, Clone)]
 struct Index {
     dirs: Vec<PathBuf>,
-    /// file name -> directories containing it, in tree order
-    names: HashMap<Box<str>, Vec<u32>>,
+    /// (name offset, name length, directory) triples, sorted by name, then
+    /// in tree order; 12 bytes each.
+    entries: Vec<u8>,
+    names: Vec<u8>,
+}
+
+impl Index {
+    fn len(&self) -> usize {
+        self.entries.len() / 12
+    }
+    fn entry(&self, i: usize) -> (&[u8], u32) {
+        let e = &self.entries[i * 12..i * 12 + 12];
+        let off = u32::from_le_bytes([e[0], e[1], e[2], e[3]]) as usize;
+        let len = u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as usize;
+        let dir = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+        (&self.names[off..off + len], dir)
+    }
+    /// The directories holding `name`, in tree order.
+    fn lookup(&self, name: &[u8]) -> Vec<u32> {
+        let (mut lo, mut hi) = (0, self.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.entry(mid).0 < name {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut out = Vec::new();
+        while lo < self.len() && self.entry(lo).0 == name {
+            out.push(self.entry(lo).1);
+            lo += 1;
+        }
+        out
+    }
+    fn build(roots: &[PathBuf]) -> Index {
+        let mut dirs = Vec::new();
+        let mut list: Vec<(Box<str>, u32)> = Vec::new();
+        for root in roots {
+            load_ls_r(&mut dirs, &mut list, root);
+        }
+        list.sort_by(|a, b| a.0.cmp(&b.0)); // stable: tree order within a name
+        let mut ix = Index { dirs, entries: Vec::with_capacity(list.len() * 12), names: Vec::new() };
+        for (name, dir) in list {
+            ix.entries.extend_from_slice(&(ix.names.len() as u32).to_le_bytes());
+            ix.entries.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            ix.entries.extend_from_slice(&dir.to_le_bytes());
+            ix.names.extend_from_slice(name.as_bytes());
+        }
+        ix
+    }
+    fn encode(&self, stamp: &[u8]) -> Vec<u8> {
+        let mut out = b"ITEXLSR1".to_vec();
+        let put = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            out.extend_from_slice(b);
+        };
+        put(&mut out, stamp);
+        let mut dirs: Vec<u8> = Vec::new();
+        for d in &self.dirs {
+            dirs.extend_from_slice(d.to_string_lossy().as_bytes());
+            dirs.push(0);
+        }
+        put(&mut out, &dirs);
+        put(&mut out, &self.entries);
+        put(&mut out, &self.names);
+        out
+    }
+    fn decode(data: Vec<u8>, stamp: &[u8]) -> Option<Index> {
+        let mut p = 8;
+        let get = |p: &mut usize| -> Option<std::ops::Range<usize>> {
+            let n = u64::from_le_bytes(data.get(*p..*p + 8)?.try_into().ok()?) as usize;
+            let r = *p + 8..(*p + 8).checked_add(n)?;
+            data.get(r.clone())?;
+            *p = r.end;
+            Some(r)
+        };
+        if !data.starts_with(b"ITEXLSR1") {
+            return None;
+        }
+        let st = get(&mut p)?;
+        if &data[st] != stamp {
+            return None;
+        }
+        let d = get(&mut p)?;
+        let e = get(&mut p)?;
+        let n = get(&mut p)?;
+        let dirs = data[d].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned())).collect();
+        Some(Index { dirs, entries: data[e].to_vec(), names: data[n].to_vec() })
+    }
 }
 
 #[derive(Default, Clone)]
@@ -19,18 +109,41 @@ pub struct FileFinder {
     pub cwd: PathBuf,
     /// Built on first use, so documents that only read local files never pay for it.
     index: std::cell::OnceCell<Index>,
+    /// When recording, every path probed: (path, whether it was found).
+    /// A preamble snapshot depends on all of them staying as they were.
+    pub probes: std::cell::RefCell<Option<Vec<(PathBuf, bool)>>>,
 }
 
 impl FileFinder {
     pub fn new(cwd: PathBuf) -> FileFinder {
-        FileFinder { cwd, index: std::cell::OnceCell::new() }
+        FileFinder { cwd, index: std::cell::OnceCell::new(), probes: Default::default() }
     }
 
     fn index(&self) -> &Index {
         self.index.get_or_init(|| {
-            let mut ix = Index::default();
-            for root in texmf_roots() {
-                load_ls_r(&mut ix, &root);
+            let roots = texmf_roots();
+            // The cache is valid while the roots and their ls-R files are unchanged.
+            let mut stamp = Vec::new();
+            for r in &roots {
+                stamp.extend_from_slice(r.to_string_lossy().as_bytes());
+                if let Ok(m) = std::fs::metadata(r.join("ls-R")) {
+                    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                    stamp.extend_from_slice(format!(" {} {t}\n", m.len()).as_bytes());
+                }
+            }
+            let path = cache_base().map(|b| b.join("ls-R.idx"));
+            if let Some(ix) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Index::decode(d, &stamp)) {
+                return ix;
+            }
+            let ix = Index::build(&roots);
+            if let Some(p) = &path {
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let tmp = p.with_extension("tmp");
+                if std::fs::write(&tmp, ix.encode(&stamp)).is_ok() {
+                    let _ = std::fs::rename(&tmp, p);
+                }
             }
             ix
         })
@@ -39,6 +152,17 @@ impl FileFinder {
     /// Finds `name`, trying `name` then `name + ext` (when `name` has no extension).
     /// `subdir_hint` prefers paths containing that component (e.g. "fonts/tfm").
     pub fn find(&self, name: &str, ext: &str, subdir_hint: &str) -> Option<PathBuf> {
+        let r = self.find_inner(name, ext, subdir_hint);
+        if let Some(log) = self.probes.borrow_mut().as_mut() {
+            match &r {
+                Some(p) => log.push((p.clone(), true)),
+                None => log.push((self.cwd.join(name), false)),
+            }
+        }
+        r
+    }
+
+    fn find_inner(&self, name: &str, ext: &str, subdir_hint: &str) -> Option<PathBuf> {
         let has_ext = Path::new(name).extension().is_some();
         let mut candidates = Vec::new();
         if !has_ext || !ext.is_empty() && !name.ends_with(ext) {
@@ -50,11 +174,15 @@ impl FileFinder {
             if p.is_file() {
                 return Some(p);
             }
+            if let Some(log) = self.probes.borrow_mut().as_mut() {
+                log.push((p, false));
+            }
         }
         for c in &candidates {
             let base = Path::new(c).file_name()?.to_str()?;
             let ix = self.index();
-            if let Some(list) = ix.names.get(base) {
+            let list = ix.lookup(base.as_bytes());
+            if !list.is_empty() {
                 let paths: Vec<PathBuf> = list.iter().map(|&d| ix.dirs[d as usize].join(base)).collect();
                 let pick = paths
                     .iter()
@@ -69,7 +197,7 @@ impl FileFinder {
     }
 }
 
-fn load_ls_r(ix: &mut Index, root: &Path) {
+fn load_ls_r(dirs: &mut Vec<PathBuf>, list: &mut Vec<(Box<str>, u32)>, root: &Path) {
     let Ok(text) = std::fs::read_to_string(root.join("ls-R")) else {
         return;
     };
@@ -81,26 +209,30 @@ fn load_ls_r(ix: &mut Index, root: &Path) {
         if let Some(d) = line.strip_suffix(':') {
             let d = d.strip_prefix("./").unwrap_or(d);
             let d = if d == "." { "" } else { d };
-            ix.dirs.push(root.join(d));
-            dir = (ix.dirs.len() - 1) as u32;
+            dirs.push(root.join(d));
+            dir = (dirs.len() - 1) as u32;
             continue;
         }
         if dir == u32::MAX {
-            ix.dirs.push(root.to_path_buf());
-            dir = (ix.dirs.len() - 1) as u32;
+            dirs.push(root.to_path_buf());
+            dir = (dirs.len() - 1) as u32;
         }
-        match ix.names.get_mut(line) {
-            Some(v) => v.push(dir),
-            None => {
-                ix.names.insert(line.into(), vec![dir]);
-            }
-        }
+        list.push((line.into(), dir));
     }
 }
 
-fn roots_cache_path() -> Option<PathBuf> {
+/// InstanTeX's cache directory: `$INSTANTEX_CACHE`, else
+/// `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
+pub fn cache_base() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("INSTANTEX_CACHE") {
+        return Some(PathBuf::from(d));
+    }
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("instantex").join("texmf-roots"))
+    Some(base.join("instantex"))
+}
+
+fn roots_cache_path() -> Option<PathBuf> {
+    Some(cache_base()?.join("texmf-roots"))
 }
 
 /// The TeX trees to search: from $INSTANTEX_TEXMF, a small cache, or kpathsea.

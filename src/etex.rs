@@ -674,7 +674,7 @@ impl Engine {
             if self.cur_cmd <= MAX_COMMAND || self.stop_requested {
                 return;
             }
-            if self.cur_cmd >= CALL && self.cur_cmd < END_TEMPLATE && self.cur_mac.as_ref().is_some_and(|m| m.protected) {
+            if self.cur_cmd >= CALL && self.cur_cmd < END_TEMPLATE && self.cur_mac_ref().is_some_and(|m| m.protected) {
                 return;
             }
             self.expand();
@@ -698,7 +698,7 @@ impl Engine {
     pub fn scan_general_text(&mut self) -> Vec<Token> {
         let s = self.scanner_status;
         let w = self.warning_index;
-        let saved = std::mem::take(&mut self.scan_buf);
+        let saved = std::mem::replace(&mut self.scan_buf, Vec::with_capacity(64));
         self.scanner_status = crate::input::ABSORBING;
         self.warning_index = self.cur_cs;
         self.scan_left_brace();
@@ -1108,7 +1108,7 @@ impl Engine {
             traced,
             eof_seen: false,
         };
-        self.input.push(crate::input::InputLevel::File(f));
+        self.input.push(crate::input::InputLevel::File(Box::new(f)));
     }
 
     pub fn tokens_to_string(&mut self, t: &[Token]) -> Vec<u8> {

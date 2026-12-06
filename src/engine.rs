@@ -25,7 +25,7 @@ pub const ERROR_LINE: usize = 79;
 pub const HALF_ERROR_LINE: usize = 50;
 
 /// One level of the semantic nest (tex.web §211–§213).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct ListState {
     pub mode: i32,
     pub list: Vec<Node>,
@@ -102,7 +102,9 @@ pub struct Engine {
     pub cur_chr: u32,
     pub cur_cs: u32,
     pub cur_tok: Token,
-    pub cur_mac: Option<Rc<Macro>>,
+    /// The control sequence whose macro meaning `cur_cmd` refers to (TeX keeps
+    /// the macro's pointer in `cur_chr`).
+    pub cur_mac_cs: u32,
     // --- scanning results
     pub cur_val: i32,
     pub cur_val_level: u8,
@@ -159,6 +161,26 @@ pub struct Engine {
     pub deletions_allowed: bool,
     pub stop_requested: bool,
     pub fatal: Option<String>,
+    /// Whether this is INITEX (no format loaded): `\patterns` and `\dump` work.
+    pub ini_version: bool,
+    /// The job ended with `\dump` rather than `\end`.
+    pub dump_requested: bool,
+    /// TeX's `format_ident`, shown in the log banner.
+    pub format_ident: Vec<u8>,
+    /// pdfTeX's `{pdftex.map}` note has been printed.
+    pub map_file_reported: bool,
+    /// A preamble snapshot to take at `\begin{document}` (see `snapshot.rs`).
+    pub checkpoint: Option<Box<crate::snapshot::Checkpoint>>,
+    /// Terminal output so far, kept while a checkpoint is pending.
+    pub term_record: Option<Vec<u8>>,
+    /// The run continues from a snapshot: `\everyjob` has already been done.
+    pub resumed: bool,
+    /// Reusable buffers for macro arguments.
+    pub buf_pool: Vec<Vec<Token>>,
+    pub backup_cache: Vec<Option<TokList>>,
+    pub pstack_pool: Vec<Vec<TokList>>,
+    /// INSTANTEX_PROFILE: macro calls by control sequence.
+    pub macro_counts: Option<crate::fxhash::FxHashMap<u32, u64>>,
     // --- output
     pub finder: FileFinder,
     pub shipped: Vec<crate::page::ShippedPage>,
@@ -248,7 +270,7 @@ impl Engine {
             cur_chr: 0,
             cur_cs: 0,
             cur_tok: Token::Char(0, 0),
-            cur_mac: None,
+            cur_mac_cs: 0,
             cur_val: 0,
             cur_val_level: 0,
             cur_glue: Glue::ZERO,
@@ -293,6 +315,17 @@ impl Engine {
             interaction: Interaction::NonStop,
             error_count: 0,
             history_errors: 0,
+            ini_version: true,
+            dump_requested: false,
+            map_file_reported: false,
+            checkpoint: None,
+            term_record: None,
+            resumed: false,
+            buf_pool: Vec::new(),
+            backup_cache: vec![None; crate::input::BACKUP_CACHE],
+            pstack_pool: Vec::new(),
+            macro_counts: std::env::var_os("INSTANTEX_PROFILE").map(|_| Default::default()),
+            format_ident: b" (INITEX)".to_vec(),
             deletions_allowed: true,
             stop_requested: false,
             fatal: None,
@@ -434,7 +467,7 @@ impl Engine {
         }
     }
 
-    fn fix_date_and_time(&mut self) {
+    pub(crate) fn fix_date_and_time(&mut self) {
         let secs = std::env::var("SOURCE_DATE_EPOCH")
             .ok()
             .and_then(|s| s.parse::<i64>().ok())
@@ -510,7 +543,19 @@ impl Engine {
         &self.eq.meaning[cs as usize]
     }
 
-    /// Sets `cur_cmd`/`cur_chr`/`cur_mac` from the meaning of `cs`.
+    /// The macro that `cur_cmd` (a call command) refers to.
+    pub fn cur_mac_ref(&self) -> Option<&Rc<Macro>> {
+        match self.eq.meaning.get(self.cur_mac_cs as usize) {
+            Some(Meaning::Macro(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn cur_mac(&self) -> Option<Rc<Macro>> {
+        self.cur_mac_ref().cloned()
+    }
+
+    /// Sets `cur_cmd`/`cur_chr`/`cur_mac_cs` from the meaning of `cs`.
     #[inline]
     pub fn set_cmd_from_cs(&mut self, cs: u32) {
         match &self.eq.meaning[cs as usize] {
@@ -525,7 +570,7 @@ impl Engine {
             Meaning::Macro(m) => {
                 self.cur_cmd = CALL + (m.long as u8) + 2 * (m.outer as u8);
                 self.cur_chr = 0;
-                self.cur_mac = Some(m.clone());
+                self.cur_mac_cs = cs;
             }
         }
     }
@@ -653,7 +698,7 @@ impl Engine {
 
     pub fn push_nest(&mut self) {
         let line = self.line();
-        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
+        let new = ListState { mode: self.cur_list.mode, list: Vec::with_capacity(16), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
         let old = std::mem::replace(&mut self.cur_list, new);
         self.nest.push(old);
     }
@@ -731,6 +776,9 @@ impl Engine {
             let _ = std::io::stdout().write_all(&self.term);
             let _ = std::io::stdout().flush();
         }
+        if let Some(r) = self.term_record.as_mut() {
+            r.extend_from_slice(&self.term);
+        }
         self.term.clear();
     }
 
@@ -739,6 +787,9 @@ impl Engine {
             use std::io::Write;
             let _ = std::io::stdout().write_all(&self.term);
             let _ = std::io::stdout().flush();
+        }
+        if let Some(r) = self.term_record.as_mut() {
+            r.extend_from_slice(&self.term);
         }
         self.term.clear();
     }

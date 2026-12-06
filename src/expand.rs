@@ -178,7 +178,7 @@ impl Engine {
 
     /// Scans the characters of a `\csname` up to `\endcsname` (§372), expanding as it goes.
     pub fn scan_cs_name_chars(&mut self) -> Vec<u8> {
-        let mut name: Vec<u8> = Vec::new();
+        let mut name: Vec<u8> = Vec::with_capacity(32);
         loop {
             self.get_x_token();
             if self.cur_cs != 0 {
@@ -356,20 +356,29 @@ impl Engine {
     // Macro calls (§389–§401)
 
     pub fn macro_call(&mut self) {
-        let saved_buf = std::mem::take(&mut self.scan_buf);
+        if let Some(m) = self.macro_counts.as_mut() {
+            *m.entry(self.cur_cs).or_default() += 1;
+        }
+        // Arguments are collected in a buffer of their own (macro calls nest
+        // while scanning) taken from a pool, so steady-state calls allocate
+        // only the argument lists themselves.
+        let fresh = self.buf_pool.pop().unwrap_or_default();
+        let saved_buf = std::mem::replace(&mut self.scan_buf, fresh);
         self.macro_call_inner();
-        self.scan_buf = saved_buf;
+        let mut used = std::mem::replace(&mut self.scan_buf, saved_buf);
+        used.clear();
+        self.buf_pool.push(used);
     }
 
     fn macro_call_inner(&mut self) {
         let save_scanner_status = self.scanner_status;
         let save_warning_index = self.warning_index;
         self.warning_index = self.cur_cs;
-        let mac = self.cur_mac.clone().expect("macro_call without macro");
+        let mac = self.cur_mac().expect("macro_call without macro");
         let toks = &mac.toks;
         let mut r = 0usize;
         let mut n = 0usize;
-        let mut pstack: Vec<TokList> = Vec::new();
+        let mut pstack: Vec<TokList> = self.pstack_pool.pop().unwrap_or_default();
         if self.eq.int[int::TRACING_MACROS] > 0 {
             let old = self.begin_diagnostic();
             self.print_ln();
@@ -469,6 +478,9 @@ impl Engine {
                             unbalance = 1;
                             loop {
                                 self.scan_buf.push(self.cur_tok);
+                                if self.scan_group_from_list(&mut unbalance, par_token) {
+                                    break;
+                                }
                                 self.get_token();
                                 if self.stop_requested {
                                     return;
@@ -522,11 +534,11 @@ impl Engine {
                 // found:
                 if s.is_some() {
                     // §400: tidy up the parameter
-                    let cur = std::mem::take(&mut self.scan_buf);
-                    let list: Vec<Token> = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
-                        cur[1..cur.len() - 1].to_vec()
+                    let cur = &self.scan_buf;
+                    let list: TokList = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
+                        Rc::from(&cur[1..cur.len() - 1])
                     } else {
-                        cur
+                        Rc::from(&cur[..])
                     };
                     if self.eq.int[int::TRACING_MACROS] > 0 {
                         let old = self.begin_diagnostic();
@@ -537,7 +549,7 @@ impl Engine {
                         self.show_token_list(&list, 1000);
                         self.end_diagnostic(false, old);
                     }
-                    pstack.push(Rc::from(list));
+                    pstack.push(list);
                     n += 1;
                 }
                 s = None;
@@ -552,13 +564,81 @@ impl Engine {
             self.end_token_list();
         }
         let ps = self.param_stack.len();
-        self.param_stack.extend(pstack);
+        self.param_stack.extend(pstack.drain(..));
+        self.pstack_pool.push(pstack);
         let _ = n;
         let body_start = mac.body;
-        let list: TokList = Rc::from(&mac.toks[..]);
+        let list: TokList = mac.toks.clone();
         self.begin_macro(list, body_start, ps, self.warning_index);
         self.scanner_status = save_scanner_status;
         self.warning_index = save_warning_index;
+    }
+
+    /// A fast path for §399 when the argument comes from a token list: copies
+    /// the plain tokens that follow straight into `scan_buf`, doing what
+    /// `get_token` would do for each of them (only `align_state` changes).
+    /// Stops before anything `get_token` treats specially (outer macros,
+    /// `\par` in a short macro, alignment tokens, parameters) or at the end
+    /// of the list, returning false; returns true after the right brace that
+    /// ends the group, which is then the current token, as after `get_token`.
+    fn scan_group_from_list(&mut self, unbalance: &mut i32, par_token: Token) -> bool {
+        let long = self.long_state == LONG_CALL;
+        let Some(InputLevel::Toks { list, pos, .. }) = self.input.last_mut() else {
+            return false;
+        };
+        let start = *pos;
+        let mut i = start;
+        let mut align = self.align_state;
+        let mut done = false;
+        while let Some(&t) = list.get(i) {
+            match t {
+                Token::Cs(p) => {
+                    let cmd = match &self.eq.meaning[p as usize] {
+                        Meaning::Cmd(c, _) => *c,
+                        Meaning::Macro(m) => CALL + (m.long as u8) + 2 * (m.outer as u8),
+                        Meaning::Undefined => UNDEFINED_CS,
+                    };
+                    if cmd >= OUTER_CALL || (cmd <= CAR_RET && cmd >= TAB_MARK) || (t == par_token && !long) {
+                        break;
+                    }
+                }
+                Token::Char(c, _) => match c {
+                    TAB_MARK | CAR_RET => break,
+                    LEFT_BRACE => {
+                        align += 1;
+                        *unbalance += 1;
+                    }
+                    RIGHT_BRACE => {
+                        align -= 1;
+                        *unbalance -= 1;
+                        if *unbalance == 0 {
+                            done = true;
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        if i == start && !done {
+            return false;
+        }
+        self.scan_buf.extend_from_slice(&list[start..i]);
+        self.align_state = align;
+        if done {
+            let t = list[i];
+            *pos = i + 1;
+            if let Token::Char(c, ch) = t {
+                self.cur_cmd = c;
+                self.cur_chr = ch;
+            }
+            self.cur_cs = 0;
+            self.cur_tok = t;
+            return true;
+        }
+        *pos = i;
+        false
     }
 
     fn top_is_finished_nonv(&self) -> bool {
@@ -646,7 +726,7 @@ impl Engine {
         if self.cur_cmd >= CALL && self.cur_cmd <= LONG_OUTER_CALL {
             self.print_char(b':');
             self.print_ln();
-            if let Some(m) = self.cur_mac.clone() {
+            if let Some(m) = self.cur_mac() {
                 let t = m.toks.clone();
                 self.token_show(&t);
             }

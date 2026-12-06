@@ -14,7 +14,10 @@ name = "instantex"
 path = "src/main.rs"
 
 [dependencies]
+bincode = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+mimalloc = { version = "0.1", default-features = false }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 
 [profile.release]
 debug = 1

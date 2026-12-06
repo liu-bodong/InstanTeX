@@ -16,7 +16,7 @@ pub const INSERTS_ONLY: u8 = 1;
 pub const BOX_THERE: u8 = 2;
 const DEPLORABLE: i32 = 100000;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct PageIns {
     pub n: u16,
     pub split_up: bool,
@@ -27,7 +27,7 @@ pub struct PageIns {
     pub best_ins_ptr: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct PageState {
     pub contents: u8,
     /// The current page (TeX's list from `page_head` to `page_tail`).
@@ -1024,6 +1024,15 @@ impl Engine {
                 None
             };
             self.run_whatsits(&mut p, hoff, voff, ph);
+            if pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0 && !self.map_file_reported {
+                // pdfTeX reads its font map when the first page goes out, and says so.
+                self.map_file_reported = true;
+                if let Some(path) = crate::pdf::map_file_path(&self.finder) {
+                    self.print_char(b'{');
+                    self.print(&path.display().to_string());
+                    self.print_char(b'}');
+                }
+            }
             self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
             self.total_pages += 1;
         }

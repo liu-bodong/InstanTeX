@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 /// Liang patterns for one language as a trie over lowercase letter codes
 /// (0 stands for the word boundary `.`).
-#[derive(Clone, Default, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
 pub struct Trie {
     /// Children of each node, sorted by letter.
     children: Vec<Vec<(u16, u32)>>,
@@ -48,14 +48,14 @@ impl Trie {
     }
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
 pub struct HyphData {
     pub patterns: HashMap<u8, Trie>,
     /// (language, word) -> hyphen positions
     pub exceptions: HashMap<(u8, Vec<u16>), Vec<usize>>,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
 pub struct Hyphenator {
     pub data: Rc<HyphData>,
 }

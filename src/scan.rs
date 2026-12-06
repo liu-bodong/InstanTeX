@@ -847,7 +847,7 @@ impl Engine {
     pub fn scan_toks(&mut self, macro_def: bool, xpand: bool) -> (Vec<Token>, usize) {
         self.scanner_status = if macro_def { DEFINING } else { ABSORBING };
         self.warning_index = self.cur_cs;
-        let saved_buf = std::mem::take(&mut self.scan_buf);
+        let saved_buf = std::mem::replace(&mut self.scan_buf, Vec::with_capacity(64));
         let mut hash_brace: Option<Token> = None;
         let mut t: u32 = b'0' as u32;
         let mut body_start = 0;
@@ -910,7 +910,7 @@ impl Engine {
                     loop {
                         self.get_next();
                         if self.cur_cmd >= CALL && self.cur_cmd <= LONG_OUTER_CALL {
-                            if self.cur_mac.as_ref().map_or(false, |m| m.protected) {
+                            if self.cur_mac_ref().map_or(false, |m| m.protected) {
                                 self.cur_cmd = RELAX;
                                 self.cur_chr = NO_EXPAND_FLAG;
                             }

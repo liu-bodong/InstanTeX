@@ -46,13 +46,17 @@ struct MapEntry {
     pfb: Option<String>,
 }
 
-fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
-    let mut m = HashMap::new();
-    let path = finder.find("pdftex.map", "", "fonts/map").or_else(|| {
+/// Where pdfTeX's font map is.
+pub fn map_file_path(finder: &FileFinder) -> Option<PathBuf> {
+    finder.find("pdftex.map", "", "fonts/map").or_else(|| {
         let p = PathBuf::from("/var/lib/texmf/fonts/map/pdftex/updmap/pdftex.map");
         p.is_file().then_some(p)
-    });
-    let Some(path) = path else { return m };
+    })
+}
+
+fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
+    let mut m = HashMap::new();
+    let Some(path) = map_file_path(finder) else { return m };
     let Ok(data) = std::fs::read_to_string(path) else { return m };
     for line in data.lines() {
         let line = line.trim();
@@ -93,6 +97,50 @@ struct Type1 {
     l2: usize,
     l3: usize,
     bbox: [i32; 4],
+}
+
+/// A Type 1 font program ready to embed: its stream dictionary entries, its
+/// (compressed) data and its bounding box. Fonts are the bulk of a small
+/// document's PDF, so compressed programs are kept in the cache directory.
+fn font_program(path: &std::path::Path, compress: bool, w: &mut Writer) -> Option<(String, Vec<u8>, [i32; 4])> {
+    let stamp = crate::snapshot::file_stamp(path)?;
+    let key = format!("{}\n{:?}\n{compress}\n", path.display(), stamp);
+    let cache = crate::files::cache_base().map(|b| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        b.join("fonts").join(format!("{:016x}", h.finish()))
+    });
+    if let Some(c) = &cache {
+        if let Ok(d) = std::fs::read(c) {
+            if let Some(rest) = d.strip_prefix(key.as_bytes()) {
+                if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
+                    let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
+                    let mut parts = head.splitn(5, ' ');
+                    let bbox = [(); 4].map(|_| parts.next().and_then(|x| x.parse().ok()).unwrap_or(0));
+                    if let Some(dict) = parts.next() {
+                        return Some((dict.to_string(), rest[nl + 1..].to_vec(), bbox));
+                    }
+                }
+            }
+        }
+    }
+    let t1 = read_pfb(&std::fs::read(path).ok()?)?;
+    let dict = format!("/Length1 {} /Length2 {} /Length3 {}", t1.l1, t1.l2, t1.l3);
+    let data = if compress { deflate(w.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::fast(), true)), &t1.data) } else { t1.data };
+    if let Some(c) = &cache {
+        let mut out = key.into_bytes();
+        out.extend_from_slice(format!("{} {} {} {} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3]).as_bytes());
+        out.extend_from_slice(&data);
+        if let Some(dir) = c.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = c.with_extension("tmp");
+        if std::fs::write(&tmp, &out).is_ok() {
+            let _ = std::fs::rename(&tmp, c);
+        }
+    }
+    Some((dict, data, t1.bbox))
 }
 
 fn read_pfb(bytes: &[u8]) -> Option<Type1> {
@@ -139,6 +187,8 @@ fn read_pfb(bytes: &[u8]) -> Option<Type1> {
 struct Writer {
     buf: Vec<u8>,
     offsets: Vec<usize>,
+    /// One compressor for every stream: setting one up clears large tables.
+    z: Option<flate2::Compress>,
 }
 
 impl Writer {
@@ -156,7 +206,7 @@ impl Writer {
         self.buf.extend_from_slice(b"\nendobj\n");
     }
     fn stream(&mut self, id: usize, dict: &str, data: &[u8], compress: bool) {
-        let data = if compress { deflate(&mut flate2::Compress::new(flate2::Compression::fast(), true), data) } else { data.to_vec() };
+        let data = if compress { deflate(self.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::fast(), true)), data) } else { data.to_vec() };
         self.raw_stream(id, dict, &data, compress);
     }
     /// Writes a stream whose data is already encoded (deflated when `compressed`).
@@ -891,7 +941,7 @@ fn has(s: &[u8], key: &str) -> bool {
 pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
     let st = doc.pdf;
     let compress = doc.compress;
-    let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize] };
+    let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None };
     w.buf.extend_from_slice(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8\n");
     let catalog = w.alloc();
     let pages_id = w.alloc();
@@ -968,12 +1018,12 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             let cached = if let Some(c) = file_cache.get(&pfb) {
                 Some(*c)
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
-                match std::fs::read(&path).ok().and_then(|b| read_pfb(&b)) {
-                    Some(t1) => {
+                match font_program(&path, compress, &mut w) {
+                    Some((dict, data, bbox)) => {
                         let id = w.alloc();
-                        w.stream(id, &format!("/Length1 {} /Length2 {} /Length3 {}", t1.l1, t1.l2, t1.l3), &t1.data, compress);
-                        file_cache.insert(pfb.clone(), (id, t1.bbox));
-                        Some((id, t1.bbox))
+                        w.raw_stream(id, &dict, &data, compress);
+                        file_cache.insert(pfb.clone(), (id, bbox));
+                        Some((id, bbox))
                     }
                     None => None,
                 }

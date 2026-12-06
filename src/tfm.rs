@@ -13,7 +13,7 @@ pub const EXT_TAG: u8 = 3;
 pub const STOP_FLAG: u8 = 128;
 pub const KERN_FLAG: u8 = 128;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default)]
 pub struct CharInfo {
     pub width_index: u8,
     pub height_index: u8,
@@ -29,7 +29,7 @@ impl CharInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct LigKern {
     pub skip: u8,
     pub next: u8,
@@ -37,7 +37,7 @@ pub struct LigKern {
     pub rem: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Font {
     /// File name as given to `\font` (without `.tfm`).
     pub name: Vec<u8>,
@@ -47,15 +47,24 @@ pub struct Font {
     pub dsize: Scaled,
     pub bc: u16,
     pub ec: u16,
+    #[serde(with = "crate::rawvec")]
     pub info: Vec<CharInfo>,
+    #[serde(with = "crate::rawvec")]
     pub width: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub height: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub depth: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub italic: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub lig_kern: Vec<LigKern>,
+    #[serde(with = "crate::rawvec")]
     pub kern: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub exten: Vec<[u8; 4]>,
     /// `params[k]` is `\fontdimen k`; index 0 unused.
+    #[serde(with = "crate::rawvec")]
     pub params: Vec<Scaled>,
     pub hyphen_char: i32,
     pub skew_char: i32,
@@ -68,7 +77,7 @@ pub struct Font {
     pub used: bool,
     /// pdfTeX's per-character codes (\lpcode, \rpcode, \efcode, \knbscode,
     /// \stbscode, \shbscode, \knbccode, \knaccode), indexed by `PDF_CODE_*`.
-    pub pdf_codes: [Option<Box<[i32; 256]>>; 8],
+    pub pdf_codes: [Option<Vec<i32>>; 8],
     /// A \letterspacefont: the font whose glyphs are drawn, shifted right by the amount.
     pub letterspace: Option<(usize, Scaled)>,
 }
@@ -164,7 +173,7 @@ impl Font {
     }
     pub fn set_pdf_code(&mut self, k: usize, c: usize, v: i32) {
         let (lo, def) = if k == EF_CODE { (0, 1000) } else { (-1000, 0) };
-        let a = self.pdf_codes[k].get_or_insert_with(|| Box::new([def; 256]));
+        let a = self.pdf_codes[k].get_or_insert_with(|| vec![def; 256]);
         a[c & 255] = v.clamp(lo, 1000);
     }
     /// pdfTeX's `get_tag_code`.

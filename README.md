@@ -4,7 +4,7 @@ A TeX engine written in Rust. The goal is a fast, standalone engine that runs re
 
 InstanTeX is a faithful port of Knuth's `tex.web`, not a reimplementation of LaTeX on a new model. Compatibility comes first: if TeX prints it in the log, InstanTeX should print it the same way.
 
-## Status: milestone 3, e-TeX and pdfTeX extensions
+## Status: milestone 4, formats and instant LaTeX
 
 What works today:
 
@@ -18,14 +18,15 @@ What works today:
 - a PDF writer that embeds Type 1 fonts (via `pdftex.map`) and renders pages in parallel
 - e-TeX's extended mode (`--etex`): `\numexpr` and friends, `\protected`, `\unless`, `\ifdefined`/`\ifcsname`, `\scantokens`/`\everyeof`, `\readline`, `\middle`, `\marks` classes, registers up to 32767, `\interlinepenalties` and the other penalty arrays, `\lastlinefit`, `\pagediscards`/`\splitdiscards`, `\showgroups`/`\showtokens`/`\showifs` and `\tracinggroups`/`\tracingifs`/`\tracingassigns`
 - pdfTeX's primitives: `\pdfliteral`, `\pdfcolorstack`, `\pdfobj`, `\pdfxform`, `\pdfximage` (PNG and JPEG), `\pdfannot`, links, `\pdfdest`, `\pdfoutline`, `\pdfinfo`/`\pdfcatalog`, `\pdfstrcmp`, `\pdfmdfivesum`, random numbers, `\pdfprimitive`, `\letterspacefont` and the per-character font codes
-- LaTeX: `latex.ltx` loads with a log identical to pdfTeX's, and simple articles (sections, `amsmath`, lists, tables, cross references) typeset
+- LaTeX: `latex.ltx` loads with a log identical to pdfTeX's, and simple articles (sections, `amsmath`, lists, tables, cross references) typeset with logs identical to `pdflatex`'s
+- format files: `\dump` in `--ini` mode, `--fmt NAME` or a first line `&NAME`, and `--latex`, which builds the pdflatex format into a cache the first time
+- preamble snapshots: the state right after `\begin{document}` is saved, so the next run with the same preamble starts from there (invalidated when the preamble, any file it read, the format or the binary changes)
+- `--watch`: keeps the engine in memory, typesets again when an input changes, and reruns for cross references
 
 Not done yet:
 
-- format dumping (`\dump`), so LaTeX reloads its format on every run (about 8 seconds)
 - font re-encoding (`.enc`), font subsetting, PK bitmap fonts, PDF image inclusion
-- TeX--XeT (`\beginL` and friends) and `\savinghyphcodes`
-- incremental recompilation
+- TeX--XeT (`\beginL` and friends), `\savinghyphcodes` and `\pdfshellescape`
 
 ## Correctness
 
@@ -64,13 +65,22 @@ tests/latex/format.sh   # LaTeX's format build, compared with pdftex's log up to
 | gpl5 (54 pages) | 56.0 ms | 61.7 ms | 45.4 ms | 44.1 ms |
 | math (9 pages) | 29.1 ms | 31.0 ms | 21.8 ms | 20.7 ms |
 
-These numbers come from a noisy 4-core cloud machine. InstanTeX does not use a format file yet; it reads `plain.tex` on every run.
+These numbers come from a noisy 4-core cloud machine. InstanTeX reads `plain.tex` on every run here.
+
+LaTeX, median wall time against `pdflatex` (TeX Live 2023, pdfTeX 1.40.25) on the documents in `tests/latex`. `hello` is a one-page article with `amsmath`, a section reference, an equation, a list and a table; `bench` is 19 pages of the same kind of material. Both engines write the same log.
+
+| document | pdflatex | instantex `--latex` | first run, no snapshot | `--watch` recompile |
+|---|---|---|---|---|
+| hello (1 page) | 157 ms | 31 ms | 52 ms | |
+| bench (19 pages) | 250 ms | 81 ms | 123 ms | 74 to 92 ms |
 
 ## Usage
 
 ```sh
-instantex [--ini] [--etex] [--jobname NAME] [--no-pdf] [--quiet] FILE
+instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] FILE
 ```
+
+`instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs and the file index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
 
 This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
 

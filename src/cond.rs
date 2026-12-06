@@ -151,14 +151,14 @@ impl Engine {
                 self.get_next();
                 let p = self.cur_cmd;
                 let q = self.cur_chr;
-                let qm = if p >= CALL && p <= LONG_OUTER_CALL { self.cur_mac.clone() } else { None };
+                let qm = if p >= CALL && p <= LONG_OUTER_CALL { self.cur_mac() } else { None };
                 self.get_next();
                 b = if self.cur_cmd != p {
                     false
                 } else if self.cur_cmd < CALL {
                     self.cur_chr == q
                 } else {
-                    match (&qm, &self.cur_mac) {
+                    match (&qm, &self.cur_mac()) {
                         (Some(a), Some(c)) => std::rc::Rc::ptr_eq(a, c) || (a.toks == c.toks && a.protected == c.protected),
                         _ => false,
                     }

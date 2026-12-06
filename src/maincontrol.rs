@@ -34,8 +34,10 @@ pub fn norm_min(h: i32) -> i32 {
 
 impl Engine {
     pub fn main_control(&mut self) {
-        if let Some(t) = self.eq.toks[toks::EVERY_JOB].clone() {
-            self.begin_token_list(t, EVERY_JOB_TEXT);
+        if !self.resumed {
+            if let Some(t) = self.eq.toks[toks::EVERY_JOB].clone() {
+                self.begin_token_list(t, EVERY_JOB_TEXT);
+            }
         }
         let mut fetch = true;
         loop {
@@ -43,6 +45,9 @@ impl Engine {
                 return;
             }
             if fetch {
+                if self.checkpoint.is_some() {
+                    self.maybe_checkpoint();
+                }
                 self.get_x_token();
                 if self.stop_requested {
                     return;
@@ -136,6 +141,7 @@ impl Engine {
             }
             STOP if v => {
                 if self.its_all_over() {
+                    self.dump_requested = self.cur_chr == 1;
                     return false;
                 }
             }
@@ -1693,6 +1699,8 @@ impl Engine {
             let data = std::mem::take(&mut self.write_files[j]);
             let path = self.finder.cwd.join(String::from_utf8_lossy(&name).as_ref());
             let _ = std::fs::write(&path, &data);
+            // A later \input of the file must see what was just written.
+            self.file_cache.remove(&path);
             self.output_files.push((name, data));
             self.write_open[j] = false;
         }

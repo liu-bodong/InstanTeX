@@ -301,25 +301,38 @@ pub enum SaveEntry {
     Boundary { group: u8, saved_level: u16, line: i32 },
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Eqtb {
+    /// Encoded separately in format files (see `fmt.rs`).
+    #[serde(skip)]
     pub meaning: Vec<Meaning>,
+    #[serde(with = "crate::rawvec")]
     pub meaning_level: Vec<u16>,
+    #[serde(with = "crate::rawvec")]
     pub int: Vec<i32>,
+    #[serde(with = "crate::rawvec")]
     pub int_level: Vec<u16>,
+    #[serde(with = "crate::rawvec")]
     pub dimen: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub dimen_level: Vec<u16>,
+    #[serde(with = "crate::rawvec")]
     pub glue: Vec<Glue>,
+    #[serde(with = "crate::rawvec")]
     pub glue_level: Vec<u16>,
     pub toks: Vec<Option<TokList>>,
+    #[serde(with = "crate::rawvec")]
     pub toks_level: Vec<u16>,
     pub boxes: Vec<Option<Box<Node>>>,
+    #[serde(with = "crate::rawvec")]
     pub box_level: Vec<u16>,
     pub codes: [Vec<i32>; 6],
     pub code_level: [Vec<u16>; 6],
     pub cur_font: usize,
     pub cur_font_level: u16,
+    #[serde(with = "crate::rawvec")]
     pub fam: Vec<usize>,
+    #[serde(with = "crate::rawvec")]
     pub fam_level: Vec<u16>,
     pub par_shape: Option<Rc<Vec<(Scaled, Scaled)>>>,
     pub par_shape_level: u16,

@@ -257,7 +257,7 @@ pub fn init_primitives(e: &mut Engine) {
     p(e, "special", EXTENSION, SPECIAL_NODE);
     p(e, "immediate", EXTENSION, IMMEDIATE_CODE);
     p(e, "setlanguage", EXTENSION, SET_LANGUAGE_CODE);
-    e.eq.meaning[END_WRITE as usize] = Meaning::Macro(Rc::new(Macro { long: false, outer: true, protected: false, toks: vec![Token::Char(END_MATCH, 0)], body: 1 }));
+    e.eq.meaning[END_WRITE as usize] = Meaning::Macro(Rc::new(Macro { long: false, outer: true, protected: false, toks: Rc::from([Token::Char(END_MATCH, 0)].as_slice()), body: 1 }));
     e.eq.meaning[FROZEN_DONT_EXPAND as usize] = Meaning::Cmd(DONT_EXPAND, 0);
     let _ = eqtb::NUM_REGS;
 }
@@ -334,7 +334,7 @@ impl Engine {
             UNDEFINED_CS => self.print("undefined"),
             CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
                 let mut n = cmd - CALL;
-                if self.cur_mac.as_ref().is_some_and(|m| m.protected) {
+                if self.cur_mac_ref().is_some_and(|m| m.protected) {
                     n += 4;
                 }
                 if n & 4 != 0 {

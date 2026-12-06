@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds LaTeX's format with pdftex and with InstanTeX and compares the logs
-# up to \dump (InstanTeX does not write format files yet).
+# up to \dump; tests/latex/doc.sh then runs documents from the dumped format.
 #   tests/latex/format.sh [N]   shows the first N lines of a mismatch
 set -e
 here=$(cd "$(dirname "$0")" && pwd)

@@ -14,18 +14,18 @@ impl Engine {
             Slot::Cs(p) => {
                 self.sprint_cs(p);
                 self.print_char(b'=');
-                let (sc, sx, sm) = (self.cur_cmd, self.cur_chr, self.cur_mac.clone());
+                let (sc, sx, sm) = (self.cur_cmd, self.cur_chr, self.cur_mac_cs);
                 self.set_cmd_from_cs(p);
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 if self.cur_cmd >= CALL {
                     self.print_char(b':');
-                    if let Some(m) = self.cur_mac.clone() {
+                    if let Some(m) = self.cur_mac() {
                         self.show_token_list(&m.toks, 32);
                     }
                 }
                 self.cur_cmd = sc;
                 self.cur_chr = sx;
-                self.cur_mac = sm;
+                self.cur_mac_cs = sm;
             }
             Slot::Int(i) => {
                 self.print_cmd_chr(ASSIGN_INT, i as u32);

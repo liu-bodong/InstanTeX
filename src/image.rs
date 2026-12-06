@@ -4,7 +4,7 @@
 use crate::arith::{Scaled, NULL_FLAG};
 use std::path::Path;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum ImageData {
     /// JPEG data, embedded as is with /DCTDecode.
     Jpeg { data: Vec<u8>, components: u8 },
@@ -13,7 +13,7 @@ pub enum ImageData {
     Png { data: Vec<u8>, colorspace: String, bpc: u8, colors: u8, predictor: bool, smask: Option<Vec<u8>>, palette: Option<Vec<u8>> },
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Image {
     pub width: Scaled,
     pub height: Scaled,

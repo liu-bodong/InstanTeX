@@ -7,6 +7,7 @@ use crate::token::*;
 use std::rc::Rc;
 
 pub const MID_LINE: u8 = 1;
+pub const BACKUP_CACHE: usize = 1024;
 pub const SKIP_BLANKS: u8 = 17;
 pub const NEW_LINE: u8 = 33;
 
@@ -63,7 +64,7 @@ pub struct FileLevel {
 
 #[derive(Clone, Debug)]
 pub enum InputLevel {
-    File(FileLevel),
+    File(Box<FileLevel>),
     Toks { list: TokList, pos: usize, kind: u8, param_start: usize, cs: u32 },
 }
 
@@ -157,7 +158,21 @@ impl Engine {
             _ => {}
         }
         let ps = self.param_stack.len();
-        self.input.push(InputLevel::Toks { list: Rc::from(vec![t]), pos: 0, kind: BACKED_UP, param_start: ps, cs: 0 });
+        // Backing up one token is very common (every \futurelet and keyword
+        // scan does it): reuse single-token lists from a small cache.
+        let h = match t {
+            Token::Cs(p) => p as usize,
+            Token::Char(c, ch) => (ch as usize) * 31 + c as usize,
+        } & (BACKUP_CACHE - 1);
+        let list = match &self.backup_cache[h] {
+            Some(l) if l[0] == t => l.clone(),
+            _ => {
+                let l: TokList = Rc::from([t].as_slice());
+                self.backup_cache[h] = Some(l.clone());
+                l
+            }
+        };
+        self.input.push(InputLevel::Toks { list, pos: 0, kind: BACKED_UP, param_start: ps, cs: 0 });
     }
 
     /// Back up a token as "inserted" (TeX's `ins_error`/`ins_list` contexts).
@@ -196,7 +211,7 @@ impl Engine {
             f.buf.push(elc as u8);
         }
         f.loc = 0;
-        self.input.push(InputLevel::File(f));
+        self.input.push(InputLevel::File(Box::new(f)));
     }
 
     pub fn push_terminal(&mut self, text: &[u8]) {
@@ -209,14 +224,59 @@ impl Engine {
             }
         }
         f.state = MID_LINE;
-        self.input.push(InputLevel::File(f));
+        self.input.push(InputLevel::File(Box::new(f)));
     }
 
     // ------------------------------------------------------------------
     // The tokenizer
 
     /// TeX's `get_next`: sets `cur_cmd`, `cur_chr`, `cur_cs`.
+    ///
+    /// The common case, the next token of a token list that needs no special
+    /// treatment, is handled inline; everything else goes to `get_next_slow`.
+    #[inline]
     pub fn get_next(&mut self) {
+        if let Some(InputLevel::Toks { list, pos, .. }) = self.input.last_mut() {
+            if let Some(&t) = list.get(*pos) {
+                match t {
+                    Token::Cs(p) => {
+                        let (cmd, chr) = match &self.eq.meaning[p as usize] {
+                            Meaning::Cmd(c, ch) => (*c, *ch),
+                            Meaning::Macro(m) => (CALL + (m.long as u8) + 2 * (m.outer as u8), 0),
+                            Meaning::Undefined => (UNDEFINED_CS, 0),
+                        };
+                        if cmd < OUTER_CALL && !(cmd <= CAR_RET && cmd >= TAB_MARK && self.align_state == 0) {
+                            *pos += 1;
+                            self.cur_cs = p;
+                            self.cur_mac_cs = p;
+                            self.cur_cmd = cmd;
+                            self.cur_chr = chr;
+                            return;
+                        }
+                    }
+                    Token::Char(c, ch) => {
+                        // Anything but `&`, `\cr` and parameters (OUT_PARAM is CAR_RET).
+                        if c != TAB_MARK && c != CAR_RET {
+                            *pos += 1;
+                            match c {
+                                LEFT_BRACE => self.align_state += 1,
+                                RIGHT_BRACE => self.align_state -= 1,
+                                _ => {}
+                            }
+                            self.cur_cs = 0;
+                            self.cur_cmd = c;
+                            self.cur_chr = ch;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.get_next_slow();
+    }
+
+    #[inline(never)]
+    fn get_next_slow(&mut self) {
         'restart: loop {
             self.cur_cs = 0;
             let Some(top) = self.input.last_mut() else {
