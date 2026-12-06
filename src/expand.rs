@@ -178,7 +178,7 @@ impl Engine {
 
     /// Scans the characters of a `\csname` up to `\endcsname` (§372), expanding as it goes.
     pub fn scan_cs_name_chars(&mut self) -> Vec<u8> {
-        let mut name: Vec<u8> = Vec::new();
+        let mut name: Vec<u8> = Vec::with_capacity(32);
         loop {
             self.get_x_token();
             if self.cur_cs != 0 {
@@ -478,6 +478,9 @@ impl Engine {
                             unbalance = 1;
                             loop {
                                 self.scan_buf.push(self.cur_tok);
+                                if self.scan_group_from_list(&mut unbalance, par_token) {
+                                    break;
+                                }
                                 self.get_token();
                                 if self.stop_requested {
                                     return;
@@ -569,6 +572,73 @@ impl Engine {
         self.begin_macro(list, body_start, ps, self.warning_index);
         self.scanner_status = save_scanner_status;
         self.warning_index = save_warning_index;
+    }
+
+    /// A fast path for §399 when the argument comes from a token list: copies
+    /// the plain tokens that follow straight into `scan_buf`, doing what
+    /// `get_token` would do for each of them (only `align_state` changes).
+    /// Stops before anything `get_token` treats specially (outer macros,
+    /// `\par` in a short macro, alignment tokens, parameters) or at the end
+    /// of the list, returning false; returns true after the right brace that
+    /// ends the group, which is then the current token, as after `get_token`.
+    fn scan_group_from_list(&mut self, unbalance: &mut i32, par_token: Token) -> bool {
+        let long = self.long_state == LONG_CALL;
+        let Some(InputLevel::Toks { list, pos, .. }) = self.input.last_mut() else {
+            return false;
+        };
+        let start = *pos;
+        let mut i = start;
+        let mut align = self.align_state;
+        let mut done = false;
+        while let Some(&t) = list.get(i) {
+            match t {
+                Token::Cs(p) => {
+                    let cmd = match &self.eq.meaning[p as usize] {
+                        Meaning::Cmd(c, _) => *c,
+                        Meaning::Macro(m) => CALL + (m.long as u8) + 2 * (m.outer as u8),
+                        Meaning::Undefined => UNDEFINED_CS,
+                    };
+                    if cmd >= OUTER_CALL || (cmd <= CAR_RET && cmd >= TAB_MARK) || (t == par_token && !long) {
+                        break;
+                    }
+                }
+                Token::Char(c, _) => match c {
+                    TAB_MARK | CAR_RET => break,
+                    LEFT_BRACE => {
+                        align += 1;
+                        *unbalance += 1;
+                    }
+                    RIGHT_BRACE => {
+                        align -= 1;
+                        *unbalance -= 1;
+                        if *unbalance == 0 {
+                            done = true;
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        if i == start && !done {
+            return false;
+        }
+        self.scan_buf.extend_from_slice(&list[start..i]);
+        self.align_state = align;
+        if done {
+            let t = list[i];
+            *pos = i + 1;
+            if let Token::Char(c, ch) = t {
+                self.cur_cmd = c;
+                self.cur_chr = ch;
+            }
+            self.cur_cs = 0;
+            self.cur_tok = t;
+            return true;
+        }
+        *pos = i;
+        false
     }
 
     fn top_is_finished_nonv(&self) -> bool {

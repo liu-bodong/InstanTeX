@@ -17,7 +17,7 @@ use crate::tfm::Font;
 use crate::token::{Macro, Meaning, Token};
 use std::rc::Rc;
 
-const MAGIC: &[u8; 8] = b"ITEXFMT\x02";
+const MAGIC: &[u8; 8] = b"ITEXFMT\x03";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Format {
@@ -298,7 +298,13 @@ impl Engine {
         let b = build_id();
         put_u32(&mut out, b.len() as u32);
         out.extend_from_slice(b.as_bytes());
+        // The meanings' length comes first, so that they and the body can be
+        // decoded at the same time.
+        let at = out.len();
+        put_u32(&mut out, 0);
         encode_meanings(&self.eq.meaning, &mut out)?;
+        let len = u32::try_from(out.len() - at - 4).ok()?;
+        out[at..at + 4].copy_from_slice(&len.to_le_bytes());
         bincode::serialize_into(&mut out, body).ok()?;
         Some(out)
     }
@@ -350,6 +356,12 @@ impl Engine {
     }
 }
 
+/// Meanings decoded on another thread. Every `Rc` in them was made by that
+/// thread and is referenced only from this vector, so moving the whole
+/// vector to the thread that joins it is sound.
+struct SendMeanings(Vec<Meaning>);
+unsafe impl Send for SendMeanings {}
+
 /// Reads a state file written by `encode_state`.
 pub(crate) fn decode_state<T: serde::de::DeserializeOwned>(data: &[u8], magic: &[u8; 8]) -> Result<(Vec<Meaning>, T), String> {
     const BAD: &str = "(Fatal format file error; I'm stymied)";
@@ -360,11 +372,24 @@ pub(crate) fn decode_state<T: serde::de::DeserializeOwned>(data: &[u8], magic: &
         return Err("---! The format file was written by a different version of InstanTeX".into());
     }
     let mut r = Reader { d: data, p: magic.len() + 4 + build_id().len() };
-    let t = std::time::Instant::now();
-    let meanings = decode_meanings(&mut r).ok_or(BAD)?;
-    if std::env::var_os("INSTANTEX_TIME").is_some() {
-        eprintln!("meanings {:?}", t.elapsed());
-    }
-    let body: T = bincode::deserialize(&data[r.p..]).map_err(|_| BAD.to_string())?;
+    let len = r.u32().ok_or(BAD)? as usize;
+    let m = r.bytes(len).ok_or(BAD)?;
+    let rest = &data[r.p..];
+    let timing = std::env::var_os("INSTANTEX_TIME").is_some();
+    // Decode the meanings on a second thread while this one decodes the body.
+    let (meanings, body) = std::thread::scope(|sc| {
+        let h = sc.spawn(move || {
+            let t = std::time::Instant::now();
+            let v = decode_meanings(&mut Reader { d: m, p: 0 }).map(SendMeanings);
+            if timing {
+                eprintln!("meanings {:?}", t.elapsed());
+            }
+            v
+        });
+        let body: Option<T> = bincode::deserialize(rest).ok();
+        (h.join().ok().flatten(), body)
+    });
+    let meanings = meanings.ok_or(BAD)?.0;
+    let body = body.ok_or(BAD)?;
     Ok((meanings, body))
 }

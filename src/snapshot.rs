@@ -16,7 +16,7 @@ use crate::token::Token;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const MAGIC: &[u8; 8] = b"ITEXSNP\x01";
+const MAGIC: &[u8; 8] = b"ITEXSNP\x02";
 
 /// A snapshot to take during this run.
 #[derive(Clone)]
@@ -296,6 +296,9 @@ impl Engine {
         self.dead_cycles = s.dead_cycles;
         self.insert_penalties = s.insert_penalties;
         self.resumed = true;
+        if std::env::var_os("INSTANTEX_TIME").is_some() {
+            eprintln!("restored {:?}", t.elapsed());
+        }
         Ok(())
     }
 }

@@ -847,7 +847,7 @@ impl Engine {
     pub fn scan_toks(&mut self, macro_def: bool, xpand: bool) -> (Vec<Token>, usize) {
         self.scanner_status = if macro_def { DEFINING } else { ABSORBING };
         self.warning_index = self.cur_cs;
-        let saved_buf = std::mem::take(&mut self.scan_buf);
+        let saved_buf = std::mem::replace(&mut self.scan_buf, Vec::with_capacity(64));
         let mut hash_brace: Option<Token> = None;
         let mut t: u32 = b'0' as u32;
         let mut body_start = 0;

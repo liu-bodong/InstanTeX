@@ -698,7 +698,7 @@ impl Engine {
     pub fn scan_general_text(&mut self) -> Vec<Token> {
         let s = self.scanner_status;
         let w = self.warning_index;
-        let saved = std::mem::take(&mut self.scan_buf);
+        let saved = std::mem::replace(&mut self.scan_buf, Vec::with_capacity(64));
         self.scanner_status = crate::input::ABSORBING;
         self.warning_index = self.cur_cs;
         self.scan_left_brace();

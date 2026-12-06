@@ -698,7 +698,7 @@ impl Engine {
 
     pub fn push_nest(&mut self) {
         let line = self.line();
-        let new = ListState { mode: self.cur_list.mode, list: Vec::new(), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
+        let new = ListState { mode: self.cur_list.mode, list: Vec::with_capacity(16), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
         let old = std::mem::replace(&mut self.cur_list, new);
         self.nest.push(old);
     }
