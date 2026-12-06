@@ -3,34 +3,62 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 fn usage() -> ! {
-    eprintln!("usage: instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--no-pdf] [--quiet] FILE[.tex]");
+    eprintln!("usage: instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] FILE[.tex]");
     eprintln!("  Typesets FILE with plain TeX (loaded from plain.tex unless --ini) and writes FILE.pdf and FILE.log.");
     eprintln!("  --etex enters e-TeX extended mode with pdfTeX's primitives, as `pdftex -etex` does.");
     eprintln!("  --fmt NAME (or a first line `&NAME ...`) starts from the format NAME.fmt, made by \\dump in --ini mode.");
     eprintln!("  --latex runs LaTeX, building the pdflatex format into the cache on first use.");
+    eprintln!("  --watch typesets again whenever an input file changes (and reruns for cross-references).");
+    eprintln!("  --no-cache does not use or save preamble snapshots.");
     std::process::exit(2);
 }
 
+#[derive(Clone)]
+struct Opts {
+    ini: bool,
+    pdf: bool,
+    quiet: bool,
+    etex: bool,
+    jobname: Option<String>,
+    fmt: Option<String>,
+    file: String,
+    use_cache: bool,
+    watch: bool,
+}
+
+/// What a run leaves behind for `--watch`.
+struct Outcome {
+    code: i32,
+    /// Files the run read, and files it wrote.
+    inputs: Vec<PathBuf>,
+    outputs: Vec<PathBuf>,
+    /// LaTeX asked for another run to get cross-references right.
+    rerun: bool,
+    pages: usize,
+}
+
+/// A resumable engine kept in memory between runs of `--watch`.
+struct Pristine {
+    key: Vec<u8>,
+    deps_path: PathBuf,
+    engine: Engine,
+}
+
 fn main() {
-    let mut ini = false;
-    let mut pdf = true;
-    let mut quiet = false;
-    let mut etex = false;
-    let mut jobname: Option<String> = None;
-    let mut fmt: Option<String> = None;
+    let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false };
     let mut file: Option<String> = None;
-    let mut use_cache = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--ini" => ini = true,
-            "--etex" => etex = true,
-            "--fmt" => fmt = Some(args.next().unwrap_or_else(|| usage())),
-            "--latex" => fmt = Some("pdflatex".into()),
-            "--jobname" => jobname = Some(args.next().unwrap_or_else(|| usage())),
-            "--no-pdf" => pdf = false,
-            "--no-cache" => use_cache = false,
-            "--quiet" | "-q" => quiet = true,
+            "--ini" => o.ini = true,
+            "--etex" => o.etex = true,
+            "--fmt" => o.fmt = Some(args.next().unwrap_or_else(|| usage())),
+            "--latex" => o.fmt = Some("pdflatex".into()),
+            "--jobname" => o.jobname = Some(args.next().unwrap_or_else(|| usage())),
+            "--no-pdf" => o.pdf = false,
+            "--no-cache" => o.use_cache = false,
+            "--watch" | "-w" => o.watch = true,
+            "--quiet" | "-q" => o.quiet = true,
             "-h" | "--help" => usage(),
             _ if file.is_none() => file = Some(a),
             _ => usage(),
@@ -40,16 +68,77 @@ fn main() {
     // `&name rest`: the format comes from the first line, as in TeX (§524).
     if file.starts_with('&') {
         let end = file.find(' ').unwrap_or(file.len());
-        fmt = Some(file[1..end].to_string());
+        o.fmt = Some(file[1..end].to_string());
         file = file[end..].trim_start().to_string();
         if file.is_empty() {
             usage();
         }
     }
+    o.file = file;
+    let mut pristine = None;
+    if !o.watch {
+        let r = compile(&o, &mut pristine);
+        std::process::exit(r.code);
+    }
+    watch(&o);
+}
+
+/// `--watch`: typeset, then typeset again whenever an input changes.
+fn watch(o: &Opts) -> ! {
+    let mut o = o.clone();
+    o.quiet = true;
+    let mut pristine = None;
+    let stamp = |p: &PathBuf| instantex::snapshot::file_stamp(p);
+    loop {
+        let t = Instant::now();
+        let mut runs = 0;
+        let mut r = loop {
+            let r = compile(&o, &mut pristine);
+            runs += 1;
+            if !r.rerun || runs == 3 {
+                break r;
+            }
+        };
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let what = if r.code == 0 { format!("{} page{}", r.pages, if r.pages == 1 { "" } else { "s" }) } else { "errors, see the log".to_string() };
+        let reruns = if runs > 1 { format!(", {runs} runs") } else { String::new() };
+        eprintln!("[{}] {} ({what}{reruns}) in {ms:.0} ms", clock(), o.file);
+        // Watch what was read, except what the run wrote itself (the .aux file).
+        r.inputs.retain(|p| !r.outputs.contains(p));
+        let mut seen: Vec<(PathBuf, Option<(u64, u128)>)> = r.inputs.iter().map(|p| (p.clone(), stamp(p))).collect();
+        seen.dedup();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if seen.iter().any(|(p, st)| stamp(p) != *st) {
+                // Let the editor finish writing.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                break;
+            }
+        }
+    }
+}
+
+fn clock() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+}
+
+/// One run of the engine.
+fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
     let t0 = Instant::now();
+    let timing = std::env::var_os("INSTANTEX_TIME").is_some();
+    let debug = std::env::var_os("INSTANTEX_DEBUG").is_some();
+    let quiet = o.quiet;
+    let mut ini = o.ini;
+    let mut etex = o.etex;
+    let file = &o.file;
+    let fmt = &o.fmt;
+    let fail = |msg: String| {
+        eprintln!("{msg}");
+        Outcome { code: 1, inputs: Vec::new(), outputs: Vec::new(), rerun: false, pages: 0 }
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let finder = FileFinder::new(cwd.clone());
-    let mut e = Engine::new(finder);
+    let mut e = Engine::new(FileFinder::new(cwd.clone()));
     e.echo_terminal = !quiet;
     // With a format, a first line that is not a command names the file and
     // is input before \everyjob runs (§1337); plain TeX without a format
@@ -57,33 +146,39 @@ fn main() {
     let direct = fmt.is_some() && !file.starts_with('\\');
     let mut resumed = false;
     let mut checkpoint = None;
-    if let Some(name) = &fmt {
+    if let Some(name) = fmt {
         let fmt_path = match find_format(name, &cwd, quiet) {
             Ok(p) => p,
-            Err(msg) => {
-                eprintln!("{msg}");
-                std::process::exit(1);
-            }
+            Err(msg) => return fail(msg),
         };
-        if std::env::var_os("INSTANTEX_TIME").is_some() {
+        if timing {
             eprintln!("found format {:?}", t0.elapsed());
         }
-        if direct && use_cache {
-            match preamble_cache(&e, &fmt_path, &file, jobname.as_deref()) {
-                Some(Cached::Hit(snap, main)) => match {
-                    if std::env::var_os("INSTANTEX_TIME").is_some() {
+        if direct && o.use_cache {
+            match preamble_cache(&e, &fmt_path, file, o.jobname.as_deref(), pristine) {
+                Some(Cached::Memory(eng)) => {
+                    e = eng;
+                    resumed = true;
+                }
+                Some(Cached::Hit(snap, main, key, deps_path)) => {
+                    if timing {
                         eprintln!("read snapshot {:?}", t0.elapsed());
                     }
-                    e.restore_snapshot(&snap, main)
-                } {
-                    Ok(()) => resumed = true,
-                    Err(msg) => {
-                        if std::env::var_os("INSTANTEX_DEBUG").is_some() {
-                            eprintln!("snapshot not used: {msg}");
+                    match e.restore_snapshot(&snap, main) {
+                        Ok(()) => {
+                            resumed = true;
+                            if o.watch {
+                                *pristine = Some(Pristine { key, deps_path, engine: e.clone() });
+                            }
                         }
-                        e = Engine::new(FileFinder::new(cwd.clone()));
+                        Err(msg) => {
+                            if debug {
+                                eprintln!("snapshot not used: {msg}");
+                            }
+                            e = Engine::new(FileFinder::new(cwd.clone()));
+                        }
                     }
-                },
+                }
                 Some(Cached::Miss(cp)) => checkpoint = Some(cp),
                 None => {}
             }
@@ -92,8 +187,7 @@ fn main() {
         if !resumed {
             let data = std::fs::read(&fmt_path).unwrap_or_default();
             if let Err(msg) = e.load_fmt_file(&data) {
-                eprintln!("{msg}");
-                std::process::exit(1);
+                return fail(msg);
             }
             if let Some(cp) = checkpoint {
                 e.checkpoint = Some(Box::new(cp));
@@ -121,14 +215,14 @@ fn main() {
     }
     // A first line that starts with a command takes the job name from the
     // first \input, as TeX does; otherwise it is the file's name.
-    let from_input = jobname.is_none() && file.starts_with('\\');
+    let from_input = o.jobname.is_none() && file.starts_with('\\');
     if resumed {
         // The snapshot holds the job name and the input stack.
-    } else if let Some(j) = &jobname {
+    } else if let Some(j) = &o.jobname {
         e.job_name = j.clone().into_bytes();
         e.jobname_set = true;
     } else if !from_input {
-        e.job_name = PathBuf::from(&file).file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_else(|| b"texput".to_vec());
+        e.job_name = PathBuf::from(file).file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_else(|| b"texput".to_vec());
         e.jobname_set = true;
     }
     let mut first = String::new();
@@ -136,10 +230,10 @@ fn main() {
         first.push_str("\\input plain ");
     }
     if file.starts_with('\\') || direct {
-        first.push_str(&file);
+        first.push_str(file);
     } else {
         first.push_str("\\input ");
-        first.push_str(&file);
+        first.push_str(file);
     }
     if !resumed {
         e.push_terminal(first.as_bytes());
@@ -147,7 +241,6 @@ fn main() {
             e.start_input();
         }
     }
-    let timing = std::env::var_os("INSTANTEX_TIME").is_some();
     if timing {
         eprintln!("start {:?}", t0.elapsed());
     }
@@ -184,7 +277,7 @@ fn main() {
     }
     let pages = e.shipped.len();
     let mut pdf_bytes = 0;
-    if pdf && pages > 0 {
+    if o.pdf && pages > 0 {
         let pages_attr = match e.eq.toks[instantex::eqtb::toks::PDF_PAGES_ATTR].clone() {
             Some(t) => e.tokens_to_string(&t),
             None => Vec::new(),
@@ -217,8 +310,7 @@ fn main() {
     let log = cwd.join(format!("{stem}.log"));
     let mode = if etex { "entering extended mode\n" } else { "" };
     let ident = if fmt.is_some() { String::from_utf8_lossy(&e.format_ident).into_owned() } else { String::new() };
-    let first_line = first.clone();
-    let mut full = format!("This is InstanTeX, Version {}{ident}\n{mode}**{}\n", env!("CARGO_PKG_VERSION"), first_line).into_bytes();
+    let mut full = format!("This is InstanTeX, Version {}{ident}\n{mode}**{}\n", env!("CARGO_PKG_VERSION"), first).into_bytes();
     full.extend_from_slice(&e.log);
     let _ = std::fs::write(&log, &full);
     if !quiet {
@@ -227,7 +319,15 @@ fn main() {
     if timing {
         eprintln!("done {:?}", t0.elapsed());
     }
-    std::process::exit(if e.fatal.is_some() { 1 } else { 0 });
+    let rerun = e.log.windows(12).any(|w| w == b"Rerun to get");
+    let mut outputs: Vec<PathBuf> = e.output_files.iter().map(|(n, _)| cwd.join(String::from_utf8_lossy(n).as_ref())).collect();
+    outputs.push(log);
+    outputs.push(cwd.join(format!("{stem}.pdf")));
+    let mut inputs: Vec<PathBuf> = e.sources.iter().skip(1).cloned().collect();
+    if let Ok(p) = std::fs::canonicalize(cwd.join(file)).or_else(|_| std::fs::canonicalize(cwd.join(format!("{file}.tex")))) {
+        inputs.push(p);
+    }
+    Outcome { code: if e.fatal.is_some() { 1 } else { 0 }, inputs, outputs, rerun, pages }
 }
 
 /// Where formats and preamble snapshots are kept (see `files::cache_base`).
@@ -288,14 +388,16 @@ fn find_format(name: &str, cwd: &std::path::Path, quiet: bool) -> Result<PathBuf
 }
 
 enum Cached {
-    /// A usable snapshot, and the main file's contents.
-    Hit(Vec<u8>, std::rc::Rc<[u8]>),
+    /// A resumable engine from memory (`--watch`).
+    Memory(Engine),
+    /// A usable snapshot, the main file's contents, the key and the deps file.
+    Hit(Vec<u8>, std::rc::Rc<[u8]>, Vec<u8>, PathBuf),
     /// Take a snapshot during this run.
     Miss(instantex::snapshot::Checkpoint),
 }
 
 /// Looks for a preamble snapshot of FILE (see `snapshot.rs`).
-fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: Option<&str>) -> Option<Cached> {
+fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: Option<&str>, pristine: &Option<Pristine>) -> Option<Cached> {
     let path = e.finder.find(file, ".tex", "tex/")?;
     let data = std::fs::read(&path).ok()?;
     // The line holding \begin{document}, and the offset just past it.
@@ -342,9 +444,14 @@ fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: O
     let dir = cache_dir().join("preamble");
     let snap_path = dir.join(format!("{id}.snap"));
     let deps_path = dir.join(format!("{id}.deps"));
+    if let Some(p) = pristine {
+        if p.key == key && p.deps_path == deps_path && instantex::snapshot::deps_match(&deps_path, &key) {
+            return Some(Cached::Memory(p.engine.resume_copy(std::rc::Rc::from(data))));
+        }
+    }
     if instantex::snapshot::deps_match(&deps_path, &key) {
         if let Ok(snap) = std::fs::read(&snap_path) {
-            return Some(Cached::Hit(snap, std::rc::Rc::from(data)));
+            return Some(Cached::Hit(snap, std::rc::Rc::from(data), key, deps_path));
         }
     }
     Some(Cached::Miss(instantex::snapshot::Checkpoint { line, end, key, snap_path, deps_path }))

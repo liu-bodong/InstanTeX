@@ -112,10 +112,16 @@ impl Engine {
             self.term_record = None;
             return;
         }
+        // The main file is covered by the key (its bytes through the
+        // \begin{document} line), not by its time stamp.
+        let main_path = self.sources.get(f.source as usize).cloned();
         if let Some(data) = self.capture_snapshot() {
             let mut files: Vec<(PathBuf, Option<(u64, u128)>)> = Vec::new();
             let probes = self.finder.probes.borrow_mut().take().unwrap_or_default();
             let mut seen = std::collections::HashSet::new();
+            if let Some(m) = main_path {
+                seen.insert(m);
+            }
             for (p, _) in probes.into_iter().chain(self.sources.iter().skip(1).map(|p| (p.clone(), true))) {
                 if seen.insert(p.clone()) {
                     let st = file_stamp(&p);
@@ -214,6 +220,23 @@ impl Engine {
             insert_penalties: self.insert_penalties,
         };
         self.encode_state(MAGIC, &snap)
+    }
+
+    /// A copy of a just-restored engine, to run again with the main file's
+    /// current contents (`--watch` keeps the restored engine in memory).
+    pub fn resume_copy(&self, main: Rc<[u8]>) -> Engine {
+        let mut e = self.clone();
+        let mut files = 0;
+        for l in e.input.iter_mut() {
+            if let InputLevel::File(f) = l {
+                files += 1;
+                if files == 2 {
+                    f.data = main.clone();
+                }
+            }
+        }
+        e.start_time = std::time::Instant::now();
+        e
     }
 
     /// Restores a snapshot; `main` is the main file's current contents.
