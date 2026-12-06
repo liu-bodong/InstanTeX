@@ -31,6 +31,7 @@ pub mod pdf;
 pub mod prefixed;
 pub mod primitives;
 pub mod scan;
+pub mod snapshot;
 pub mod show;
 pub mod tfm;
 pub mod trace;

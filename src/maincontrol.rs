@@ -34,8 +34,10 @@ pub fn norm_min(h: i32) -> i32 {
 
 impl Engine {
     pub fn main_control(&mut self) {
-        if let Some(t) = self.eq.toks[toks::EVERY_JOB].clone() {
-            self.begin_token_list(t, EVERY_JOB_TEXT);
+        if !self.resumed {
+            if let Some(t) = self.eq.toks[toks::EVERY_JOB].clone() {
+                self.begin_token_list(t, EVERY_JOB_TEXT);
+            }
         }
         let mut fetch = true;
         loop {
@@ -43,6 +45,9 @@ impl Engine {
                 return;
             }
             if fetch {
+                if self.checkpoint.is_some() {
+                    self.maybe_checkpoint();
+                }
                 self.get_x_token();
                 if self.stop_requested {
                     return;

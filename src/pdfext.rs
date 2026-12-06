@@ -15,7 +15,7 @@ use crate::token::TokList;
 use std::collections::HashMap;
 
 /// A PDF object created by a primitive; its number is visible to TeX code.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub enum PdfObj {
     /// \pdfobj: written as a stream when `stream`, from a file when `file`.
     Raw { stream: bool, attr: Option<Vec<u8>>, file: bool, data: Vec<u8> },
@@ -31,7 +31,7 @@ pub enum PdfObj {
     Outline(Box<Outline>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct Outline {
     pub action: i32,
     pub title: i32,
@@ -44,14 +44,14 @@ pub struct Outline {
     pub parent: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DestId {
     Num(i32),
     Name(Vec<u8>),
 }
 
 /// One colour stack (pdfTeX's utils.c).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct ColorStack {
     pub mode: u8,
     pub page_start: bool,
@@ -62,7 +62,7 @@ pub struct ColorStack {
 const COLOR_DEFAULT: &[u8] = b"0 g 0 G";
 
 /// Document-wide PDF state.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct PdfState {
     /// Highest object number handed out so far.
     pub obj_count: i32,

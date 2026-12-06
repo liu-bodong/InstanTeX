@@ -47,6 +47,7 @@ pub struct Font {
     pub dsize: Scaled,
     pub bc: u16,
     pub ec: u16,
+    #[serde(with = "crate::rawvec")]
     pub info: Vec<CharInfo>,
     #[serde(with = "crate::rawvec")]
     pub width: Vec<Scaled>,
@@ -56,9 +57,11 @@ pub struct Font {
     pub depth: Vec<Scaled>,
     #[serde(with = "crate::rawvec")]
     pub italic: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub lig_kern: Vec<LigKern>,
     #[serde(with = "crate::rawvec")]
     pub kern: Vec<Scaled>,
+    #[serde(with = "crate::rawvec")]
     pub exten: Vec<[u8; 4]>,
     /// `params[k]` is `\fontdimen k`; index 0 unused.
     #[serde(with = "crate::rawvec")]

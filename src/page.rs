@@ -16,7 +16,7 @@ pub const INSERTS_ONLY: u8 = 1;
 pub const BOX_THERE: u8 = 2;
 const DEPLORABLE: i32 = 100000;
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct PageIns {
     pub n: u16,
     pub split_up: bool,
@@ -27,7 +27,7 @@ pub struct PageIns {
     pub best_ins_ptr: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
 pub struct PageState {
     pub contents: u8,
     /// The current page (TeX's list from `page_head` to `page_tail`).

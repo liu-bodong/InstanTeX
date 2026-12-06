@@ -356,9 +356,18 @@ impl Engine {
     // Macro calls (§389–§401)
 
     pub fn macro_call(&mut self) {
-        let saved_buf = std::mem::take(&mut self.scan_buf);
+        if let Some(m) = self.macro_counts.as_mut() {
+            *m.entry(self.cur_cs).or_default() += 1;
+        }
+        // Arguments are collected in a buffer of their own (macro calls nest
+        // while scanning) taken from a pool, so steady-state calls allocate
+        // only the argument lists themselves.
+        let fresh = self.buf_pool.pop().unwrap_or_default();
+        let saved_buf = std::mem::replace(&mut self.scan_buf, fresh);
         self.macro_call_inner();
-        self.scan_buf = saved_buf;
+        let mut used = std::mem::replace(&mut self.scan_buf, saved_buf);
+        used.clear();
+        self.buf_pool.push(used);
     }
 
     fn macro_call_inner(&mut self) {
@@ -369,7 +378,7 @@ impl Engine {
         let toks = &mac.toks;
         let mut r = 0usize;
         let mut n = 0usize;
-        let mut pstack: Vec<TokList> = Vec::new();
+        let mut pstack: Vec<TokList> = self.pstack_pool.pop().unwrap_or_default();
         if self.eq.int[int::TRACING_MACROS] > 0 {
             let old = self.begin_diagnostic();
             self.print_ln();
@@ -552,7 +561,8 @@ impl Engine {
             self.end_token_list();
         }
         let ps = self.param_stack.len();
-        self.param_stack.extend(pstack);
+        self.param_stack.extend(pstack.drain(..));
+        self.pstack_pool.push(pstack);
         let _ = n;
         let body_start = mac.body;
         let list: TokList = mac.toks.clone();

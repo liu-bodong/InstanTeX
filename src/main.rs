@@ -19,6 +19,7 @@ fn main() {
     let mut jobname: Option<String> = None;
     let mut fmt: Option<String> = None;
     let mut file: Option<String> = None;
+    let mut use_cache = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -28,6 +29,7 @@ fn main() {
             "--latex" => fmt = Some("pdflatex".into()),
             "--jobname" => jobname = Some(args.next().unwrap_or_else(|| usage())),
             "--no-pdf" => pdf = false,
+            "--no-cache" => use_cache = false,
             "--quiet" | "-q" => quiet = true,
             "-h" | "--help" => usage(),
             _ if file.is_none() => file = Some(a),
@@ -49,17 +51,55 @@ fn main() {
     let finder = FileFinder::new(cwd.clone());
     let mut e = Engine::new(finder);
     e.echo_terminal = !quiet;
+    // With a format, a first line that is not a command names the file and
+    // is input before \everyjob runs (§1337); plain TeX without a format
+    // gets `\input plain \input FILE`.
+    let direct = fmt.is_some() && !file.starts_with('\\');
+    let mut resumed = false;
+    let mut checkpoint = None;
     if let Some(name) = &fmt {
-        let data = match find_format(name, &cwd, quiet) {
-            Ok(d) => d,
+        let fmt_path = match find_format(name, &cwd, quiet) {
+            Ok(p) => p,
             Err(msg) => {
                 eprintln!("{msg}");
                 std::process::exit(1);
             }
         };
-        if let Err(msg) = e.load_fmt_file(&data) {
-            eprintln!("{msg}");
-            std::process::exit(1);
+        if std::env::var_os("INSTANTEX_TIME").is_some() {
+            eprintln!("found format {:?}", t0.elapsed());
+        }
+        if direct && use_cache {
+            match preamble_cache(&e, &fmt_path, &file, jobname.as_deref()) {
+                Some(Cached::Hit(snap, main)) => match {
+                    if std::env::var_os("INSTANTEX_TIME").is_some() {
+                        eprintln!("read snapshot {:?}", t0.elapsed());
+                    }
+                    e.restore_snapshot(&snap, main)
+                } {
+                    Ok(()) => resumed = true,
+                    Err(msg) => {
+                        if std::env::var_os("INSTANTEX_DEBUG").is_some() {
+                            eprintln!("snapshot not used: {msg}");
+                        }
+                        e = Engine::new(FileFinder::new(cwd.clone()));
+                    }
+                },
+                Some(Cached::Miss(cp)) => checkpoint = Some(cp),
+                None => {}
+            }
+            e.echo_terminal = !quiet;
+        }
+        if !resumed {
+            let data = std::fs::read(&fmt_path).unwrap_or_default();
+            if let Err(msg) = e.load_fmt_file(&data) {
+                eprintln!("{msg}");
+                std::process::exit(1);
+            }
+            if let Some(cp) = checkpoint {
+                e.checkpoint = Some(Box::new(cp));
+                *e.finder.probes.borrow_mut() = Some(Vec::new());
+                e.term_record = Some(Vec::new());
+            }
         }
         ini = false;
         etex = e.etex;
@@ -82,7 +122,9 @@ fn main() {
     // A first line that starts with a command takes the job name from the
     // first \input, as TeX does; otherwise it is the file's name.
     let from_input = jobname.is_none() && file.starts_with('\\');
-    if let Some(j) = &jobname {
+    if resumed {
+        // The snapshot holds the job name and the input stack.
+    } else if let Some(j) = &jobname {
         e.job_name = j.clone().into_bytes();
         e.jobname_set = true;
     } else if !from_input {
@@ -93,19 +135,17 @@ fn main() {
     if !ini && fmt.is_none() {
         first.push_str("\\input plain ");
     }
-    // With a format, a first line that is not a command names the file and
-    // is input before \everyjob runs (§1337); plain TeX without a format
-    // gets `\input plain \input FILE`.
-    let direct = fmt.is_some() && !file.starts_with('\\');
     if file.starts_with('\\') || direct {
         first.push_str(&file);
     } else {
         first.push_str("\\input ");
         first.push_str(&file);
     }
-    e.push_terminal(first.as_bytes());
-    if direct {
-        e.start_input();
+    if !resumed {
+        e.push_terminal(first.as_bytes());
+        if direct {
+            e.start_input();
+        }
     }
     let timing = std::env::var_os("INSTANTEX_TIME").is_some();
     if timing {
@@ -116,6 +156,15 @@ fn main() {
         eprintln!("typeset {:?}", t0.elapsed());
     }
     e.final_cleanup();
+    if let Some(m) = e.macro_counts.take() {
+        let mut v: Vec<(u64, u32)> = m.into_iter().map(|(k, n)| (n, k)).collect();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        let total: u64 = v.iter().map(|x| x.0).sum();
+        eprintln!("{total} macro calls");
+        for (n, cs) in v.iter().take(40) {
+            eprintln!("{n:8} {}", String::from_utf8_lossy(&e.cs_names.get(*cs as usize).cloned().unwrap_or_default()));
+        }
+    }
     if !e.jobname_set {
         e.job_name = b"texput".to_vec();
     }
@@ -175,20 +224,15 @@ fn main() {
     if !quiet {
         eprintln!("[{:.1} ms]", t0.elapsed().as_secs_f64() * 1000.0);
     }
+    if timing {
+        eprintln!("done {:?}", t0.elapsed());
+    }
     std::process::exit(if e.fatal.is_some() { 1 } else { 0 });
 }
 
-/// Where formats built on demand are kept: `$INSTANTEX_CACHE`, else
-/// `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
+/// Where formats and preamble snapshots are kept (see `files::cache_base`).
 fn cache_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("INSTANTEX_CACHE") {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(d).join("instantex");
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache").join("instantex")
+    instantex::files::cache_base().unwrap_or_else(|| PathBuf::from(".instantex-cache"))
 }
 
 /// The `.ini` file that builds a format we know how to make on demand.
@@ -201,22 +245,24 @@ fn format_source(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Reads NAME.fmt from the working directory or the cache. A known format
+/// Finds NAME.fmt in the working directory or the cache. A known format
 /// that is missing or was made by another build is (re)built into the cache.
-fn find_format(name: &str, cwd: &std::path::Path, quiet: bool) -> Result<Vec<u8>, String> {
+fn find_format(name: &str, cwd: &std::path::Path, quiet: bool) -> Result<PathBuf, String> {
     let file = if name.ends_with(".fmt") { name.to_string() } else { format!("{name}.fmt") };
+    let current = |p: &std::path::Path| {
+        use std::io::Read;
+        let mut head = vec![0u8; 256];
+        let n = std::fs::File::open(p).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+        instantex::fmt::is_current(&head[..n])
+    };
     let local = cwd.join(&file);
-    if let Ok(d) = std::fs::read(&local) {
-        if instantex::fmt::is_current(&d) || format_source(name).is_none() {
-            return Ok(d);
-        }
+    if local.is_file() && (format_source(name).is_none() || current(&local)) {
+        return Ok(local);
     }
     let dir = cache_dir();
     let cached = dir.join(&file);
-    if let Ok(d) = std::fs::read(&cached) {
-        if instantex::fmt::is_current(&d) || format_source(name).is_none() {
-            return Ok(d);
-        }
+    if cached.is_file() && (format_source(name).is_none() || current(&cached)) {
+        return Ok(cached);
     }
     let Some(ini) = format_source(name) else {
         return Err(format!("Sorry, I can't find the format `{file}'; will try `plain.fmt'."));
@@ -234,10 +280,74 @@ fn find_format(name: &str, cwd: &std::path::Path, quiet: bool) -> Result<Vec<u8>
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| e.to_string())?;
-    match std::fs::read(&cached) {
-        Ok(d) if status.success() => Ok(d),
-        _ => Err(format!("could not build the {name} format; see {}", dir.join(format!("{stem}.log")).display())),
+    if status.success() && current(&cached) {
+        Ok(cached)
+    } else {
+        Err(format!("could not build the {name} format; see {}", dir.join(format!("{stem}.log")).display()))
     }
+}
+
+enum Cached {
+    /// A usable snapshot, and the main file's contents.
+    Hit(Vec<u8>, std::rc::Rc<[u8]>),
+    /// Take a snapshot during this run.
+    Miss(instantex::snapshot::Checkpoint),
+}
+
+/// Looks for a preamble snapshot of FILE (see `snapshot.rs`).
+fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: Option<&str>) -> Option<Cached> {
+    let path = e.finder.find(file, ".tex", "tex/")?;
+    let data = std::fs::read(&path).ok()?;
+    // The line holding \begin{document}, and the offset just past it.
+    let mut start = 0;
+    let mut line = 1;
+    let end = loop {
+        if start >= data.len() {
+            return None;
+        }
+        let nl = data[start..].iter().position(|&b| b == b'\n').map_or(data.len(), |i| start + i + 1);
+        let text = &data[start..nl];
+        let trimmed = text.iter().position(|&b| b != b' ' && b != b'\t').map_or(&text[..0], |i| &text[i..]);
+        if trimmed.starts_with(b"\\begin{document}") {
+            break nl;
+        }
+        start = nl;
+        line += 1;
+    };
+    let secs = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let mut key = Vec::new();
+    for part in [
+        instantex::fmt::build_id().into_bytes(),
+        fmt_path.to_string_lossy().as_bytes().to_vec(),
+        format!("{:?}", instantex::snapshot::file_stamp(fmt_path)).into_bytes(),
+        jobname.unwrap_or("").as_bytes().to_vec(),
+        file.as_bytes().to_vec(),
+        path.to_string_lossy().as_bytes().to_vec(),
+        // the local date: LaTeX's \today is fixed in the preamble
+        (secs / 86400).to_string().into_bytes(),
+        data[..end].to_vec(),
+    ] {
+        key.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        key.extend_from_slice(&part);
+    }
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (path.to_string_lossy(), jobname, fmt_path).hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    let dir = cache_dir().join("preamble");
+    let snap_path = dir.join(format!("{id}.snap"));
+    let deps_path = dir.join(format!("{id}.deps"));
+    if instantex::snapshot::deps_match(&deps_path, &key) {
+        if let Ok(snap) = std::fs::read(&snap_path) {
+            return Some(Cached::Hit(snap, std::rc::Rc::from(data)));
+        }
+    }
+    Some(Cached::Miss(instantex::snapshot::Checkpoint { line, end, key, snap_path, deps_path }))
 }
 
 #[global_allocator]

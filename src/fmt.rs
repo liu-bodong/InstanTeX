@@ -20,7 +20,7 @@ use std::rc::Rc;
 const MAGIC: &[u8; 8] = b"ITEXFMT\x02";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Format {
+pub(crate) struct Format {
     /// The build that wrote it; formats are not portable across versions.
     build: String,
     format_ident: Vec<u8>,
@@ -29,7 +29,10 @@ struct Format {
     eq: Eqtb,
     #[serde(with = "crate::rawvec::names")]
     cs_names: Vec<Vec<u8>>,
-    cs_map: Vec<(Vec<u8>, u32)>,
+    /// The hash table: ids whose name is `cs_names[id]`, and any other entries.
+    #[serde(with = "crate::rawvec")]
+    cs_ids: Vec<u32>,
+    cs_other: Vec<(Vec<u8>, u32)>,
     fonts: Vec<Font>,
     font_paths: Vec<Option<std::path::PathBuf>>,
     font_id_cs: Vec<u32>,
@@ -47,8 +50,12 @@ pub fn build_id() -> String {
 
 /// Whether a format file was written by this build.
 pub fn is_current(data: &[u8]) -> bool {
+    is_current_with(data, MAGIC)
+}
+
+fn is_current_with(data: &[u8], magic: &[u8; 8]) -> bool {
     let mut r = Reader { d: data, p: 0 };
-    r.bytes(MAGIC.len()) == Some(MAGIC.as_slice()) && r.u32().and_then(|n| r.bytes(n as usize)) == Some(build_id().as_bytes())
+    r.bytes(magic.len()) == Some(magic.as_slice()) && r.u32().and_then(|n| r.bytes(n as usize)) == Some(build_id().as_bytes())
 }
 
 struct Reader<'a> {
@@ -152,7 +159,13 @@ fn decode_meanings(r: &mut Reader) -> Option<Vec<Meaning>> {
                 let body = r.u32()? as usize;
                 let len = r.u32()? as usize;
                 let raw = r.bytes(len.checked_mul(4)?)?;
-                let toks: Rc<[Token]> = raw.chunks_exact(4).map(|b| token_of(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))).collect();
+                let mut toks = Rc::<[Token]>::new_uninit_slice(len);
+                let dst = Rc::get_mut(&mut toks).unwrap();
+                for (d, b) in dst.iter_mut().zip(raw.chunks_exact(4)) {
+                    d.write(token_of(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                }
+                // SAFETY: every element was written above (`raw` has exactly `len` chunks).
+                let toks = unsafe { toks.assume_init() };
                 let m = Rc::new(Macro { long: flags & 1 != 0, outer: flags & 2 != 0, protected: flags & 4 != 0, toks, body });
                 macros.push(m.clone());
                 Meaning::Macro(m)
@@ -248,7 +261,13 @@ impl Engine {
                 self.print_int(l as i64);
             }
         }
-        let fmt = Format {
+        let fmt = self.capture_format(ident);
+        self.encode_state(MAGIC, &fmt)
+    }
+
+    /// The part of the engine's state that a format holds.
+    pub(crate) fn capture_format(&self, ident: Vec<u8>) -> Format {
+        Format {
             build: build_id(),
             format_ident: ident,
             etex: self.etex,
@@ -260,7 +279,8 @@ impl Engine {
             },
             eq: self.eq.clone(),
             cs_names: self.cs_names.clone(),
-            cs_map: self.cs_map.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            cs_ids: self.cs_map.iter().filter(|(k, &v)| self.cs_names.get(v as usize) == Some(*k)).map(|(_, &v)| v).collect(),
+            cs_other: self.cs_map.iter().filter(|(k, &v)| self.cs_names.get(v as usize) != Some(*k)).map(|(k, &v)| (k.clone(), v)).collect(),
             fonts: self.fonts.clone(),
             font_paths: self.font_paths.clone(),
             font_id_cs: self.font_id_cs.iter().copied().collect(),
@@ -269,39 +289,36 @@ impl Engine {
             prim_copies: self.prim_copies.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             par_cs: self.par_cs,
             write_cs: self.write_cs,
-        };
-        let mut out = MAGIC.to_vec();
+        }
+    }
+
+    /// Writes a state file: `magic`, the build id, the meanings, then `body`.
+    pub(crate) fn encode_state<T: serde::Serialize>(&self, magic: &[u8; 8], body: &T) -> Option<Vec<u8>> {
+        let mut out = magic.to_vec();
         let b = build_id();
         put_u32(&mut out, b.len() as u32);
         out.extend_from_slice(b.as_bytes());
         encode_meanings(&self.eq.meaning, &mut out)?;
-        bincode::serialize_into(&mut out, &fmt).ok()?;
+        bincode::serialize_into(&mut out, body).ok()?;
         Some(out)
     }
 
-    /// TeX's `load_fmt_file`. On failure, returns a message for the terminal.
-    pub fn load_fmt_file(&mut self, data: &[u8]) -> Result<(), String> {
-        const BAD: &str = "(Fatal format file error; I'm stymied)";
-        if !data.starts_with(MAGIC) {
-            return Err(BAD.into());
-        }
-        if !is_current(data) {
-            return Err("---! The format file was written by a different version of InstanTeX".into());
-        }
-        let t = std::time::Instant::now();
-        let mut r = Reader { d: data, p: MAGIC.len() + 4 + build_id().len() };
-        let meanings = decode_meanings(&mut r).ok_or(BAD)?;
-        let fmt: Format = bincode::deserialize(&data[r.p..]).map_err(|_| BAD.to_string())?;
-        if std::env::var_os("INSTANTEX_TIME").is_some() {
-            eprintln!("decode {:?}", t.elapsed());
-        }
+    pub(crate) fn install_format(&mut self, fmt: Format, meanings: Vec<Meaning>) {
         if fmt.etex && !self.etex {
             crate::etex::enter_extended_mode(self);
         }
         self.eq = fmt.eq;
         self.eq.meaning = meanings;
+        let mut map = crate::fxhash::FxHashMap::default();
+        map.reserve(fmt.cs_ids.len() + fmt.cs_other.len());
+        for id in fmt.cs_ids {
+            if let Some(n) = fmt.cs_names.get(id as usize) {
+                map.insert(n.clone(), id);
+            }
+        }
+        map.extend(fmt.cs_other);
         self.cs_names = fmt.cs_names;
-        self.cs_map = fmt.cs_map.into_iter().collect();
+        self.cs_map = map;
         self.fonts = fmt.fonts;
         self.font_paths = fmt.font_paths;
         self.font_id_cs = fmt.font_id_cs.into_iter().collect();
@@ -318,10 +335,36 @@ impl Engine {
             _ => Interaction::ErrorStop,
         };
         self.ini_version = false;
+    }
+
+    /// TeX's `load_fmt_file`. On failure, returns a message for the terminal.
+    pub fn load_fmt_file(&mut self, data: &[u8]) -> Result<(), String> {
+        let t = std::time::Instant::now();
+        let (meanings, fmt) = decode_state::<Format>(data, MAGIC)?;
         if std::env::var_os("INSTANTEX_TIME").is_some() {
-            eprintln!("install {:?}", t.elapsed());
+            eprintln!("decode {:?}", t.elapsed());
         }
+        self.install_format(fmt, meanings);
         self.fix_date_and_time();
         Ok(())
     }
+}
+
+/// Reads a state file written by `encode_state`.
+pub(crate) fn decode_state<T: serde::de::DeserializeOwned>(data: &[u8], magic: &[u8; 8]) -> Result<(Vec<Meaning>, T), String> {
+    const BAD: &str = "(Fatal format file error; I'm stymied)";
+    if !data.starts_with(magic) {
+        return Err(BAD.into());
+    }
+    if !is_current_with(data, magic) {
+        return Err("---! The format file was written by a different version of InstanTeX".into());
+    }
+    let mut r = Reader { d: data, p: magic.len() + 4 + build_id().len() };
+    let t = std::time::Instant::now();
+    let meanings = decode_meanings(&mut r).ok_or(BAD)?;
+    if std::env::var_os("INSTANTEX_TIME").is_some() {
+        eprintln!("meanings {:?}", t.elapsed());
+    }
+    let body: T = bincode::deserialize(&data[r.p..]).map_err(|_| BAD.to_string())?;
+    Ok((meanings, body))
 }

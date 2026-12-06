@@ -7,6 +7,7 @@ use crate::token::*;
 use std::rc::Rc;
 
 pub const MID_LINE: u8 = 1;
+pub const BACKUP_CACHE: usize = 1024;
 pub const SKIP_BLANKS: u8 = 17;
 pub const NEW_LINE: u8 = 33;
 
@@ -157,7 +158,21 @@ impl Engine {
             _ => {}
         }
         let ps = self.param_stack.len();
-        self.input.push(InputLevel::Toks { list: Rc::from([t].as_slice()), pos: 0, kind: BACKED_UP, param_start: ps, cs: 0 });
+        // Backing up one token is very common (every \futurelet and keyword
+        // scan does it): reuse single-token lists from a small cache.
+        let h = match t {
+            Token::Cs(p) => p as usize,
+            Token::Char(c, ch) => (ch as usize) * 31 + c as usize,
+        } & (BACKUP_CACHE - 1);
+        let list = match &self.backup_cache[h] {
+            Some(l) if l[0] == t => l.clone(),
+            _ => {
+                let l: TokList = Rc::from([t].as_slice());
+                self.backup_cache[h] = Some(l.clone());
+                l
+            }
+        };
+        self.input.push(InputLevel::Toks { list, pos: 0, kind: BACKED_UP, param_start: ps, cs: 0 });
     }
 
     /// Back up a token as "inserted" (TeX's `ins_error`/`ins_list` contexts).

@@ -145,3 +145,45 @@ pub mod names {
         d.deserialize_bytes(N)
     }
 }
+
+/// Fixed-size arrays longer than serde's built-in 32.
+pub mod array {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer, const N: usize>(v: &[i32; N], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(v.iter())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[i32; N], D::Error> {
+        let v = Vec::<i32>::deserialize(d)?;
+        v.try_into().map_err(|_| serde::de::Error::custom("wrong array length"))
+    }
+}
+
+impl Raw for crate::tfm::CharInfo {
+    const SIZE: usize = 6;
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.width_index, self.height_index, self.depth_index, self.italic_index, self.tag, self.remainder]);
+    }
+    fn get(b: &[u8]) -> Self {
+        crate::tfm::CharInfo { width_index: b[0], height_index: b[1], depth_index: b[2], italic_index: b[3], tag: b[4], remainder: b[5] }
+    }
+}
+
+impl Raw for crate::tfm::LigKern {
+    const SIZE: usize = 4;
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.skip, self.next, self.op, self.rem]);
+    }
+    fn get(b: &[u8]) -> Self {
+        crate::tfm::LigKern { skip: b[0], next: b[1], op: b[2], rem: b[3] }
+    }
+}
+
+impl Raw for [u8; 4] {
+    const SIZE: usize = 4;
+    fn put(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self);
+    }
+    fn get(b: &[u8]) -> Self {
+        [b[0], b[1], b[2], b[3]]
+    }
+}

@@ -25,7 +25,7 @@ pub const ERROR_LINE: usize = 79;
 pub const HALF_ERROR_LINE: usize = 50;
 
 /// One level of the semantic nest (tex.web §211–§213).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct ListState {
     pub mode: i32,
     pub list: Vec<Node>,
@@ -169,6 +169,18 @@ pub struct Engine {
     pub format_ident: Vec<u8>,
     /// pdfTeX's `{pdftex.map}` note has been printed.
     pub map_file_reported: bool,
+    /// A preamble snapshot to take at `\begin{document}` (see `snapshot.rs`).
+    pub checkpoint: Option<Box<crate::snapshot::Checkpoint>>,
+    /// Terminal output so far, kept while a checkpoint is pending.
+    pub term_record: Option<Vec<u8>>,
+    /// The run continues from a snapshot: `\everyjob` has already been done.
+    pub resumed: bool,
+    /// Reusable buffers for macro arguments.
+    pub buf_pool: Vec<Vec<Token>>,
+    pub backup_cache: Vec<Option<TokList>>,
+    pub pstack_pool: Vec<Vec<TokList>>,
+    /// INSTANTEX_PROFILE: macro calls by control sequence.
+    pub macro_counts: Option<crate::fxhash::FxHashMap<u32, u64>>,
     // --- output
     pub finder: FileFinder,
     pub shipped: Vec<crate::page::ShippedPage>,
@@ -306,6 +318,13 @@ impl Engine {
             ini_version: true,
             dump_requested: false,
             map_file_reported: false,
+            checkpoint: None,
+            term_record: None,
+            resumed: false,
+            buf_pool: Vec::new(),
+            backup_cache: vec![None; crate::input::BACKUP_CACHE],
+            pstack_pool: Vec::new(),
+            macro_counts: std::env::var_os("INSTANTEX_PROFILE").map(|_| Default::default()),
             format_ident: b" (INITEX)".to_vec(),
             deletions_allowed: true,
             stop_requested: false,
@@ -757,6 +776,9 @@ impl Engine {
             let _ = std::io::stdout().write_all(&self.term);
             let _ = std::io::stdout().flush();
         }
+        if let Some(r) = self.term_record.as_mut() {
+            r.extend_from_slice(&self.term);
+        }
         self.term.clear();
     }
 
@@ -765,6 +787,9 @@ impl Engine {
             use std::io::Write;
             let _ = std::io::stdout().write_all(&self.term);
             let _ = std::io::stdout().flush();
+        }
+        if let Some(r) = self.term_record.as_mut() {
+            r.extend_from_slice(&self.term);
         }
         self.term.clear();
     }
