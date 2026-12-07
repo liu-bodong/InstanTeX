@@ -95,7 +95,8 @@ impl FileLevel {
             None => (rest, rest.len()),
         };
         let mut end = line.len();
-        while end > 0 && (line[end - 1] == b' ' || line[end - 1] == b'\t') {
+        // TeX Live removes trailing spaces, but not tabs, from input lines.
+        while end > 0 && line[end - 1] == b' ' {
             end -= 1;
         }
         self.buf.clear();
