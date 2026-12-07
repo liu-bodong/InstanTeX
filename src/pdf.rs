@@ -382,7 +382,22 @@ struct Type1 {
 /// the font name to use, `ps` with the subset tag.
 /// `enc` is the font map's encoding (its name and glyphs), `slant` and
 /// `extend` its `SlantFont` and `ExtendFont`, applied to the /FontMatrix.
-fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<(String, Vec<u8>, [i32; 4], String)> {
+/// A Type 1 font program ready to embed.
+#[derive(Clone)]
+struct FontProgram {
+    /// Stream dictionary entries and (compressed) data.
+    dict: String,
+    data: Vec<u8>,
+    bbox: [i32; 4],
+    /// The font name to use, with the subset tag.
+    name: String,
+    /// The font descriptor values the font gives (`t1subset::font_keys`).
+    keys: [Option<i32>; 6],
+    /// The /CharSet string, empty when the font is not subset.
+    charset: String,
+}
+
+fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<FontProgram> {
     let stamp = crate::snapshot::file_stamp(path)?;
     let variant = format!("{} {slant} {extend}", enc.map_or("", |e| e.0.as_str()));
     let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n{variant}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
@@ -398,10 +413,12 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             if let Some(rest) = d.strip_prefix(key.as_bytes()) {
                 if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
                     let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
-                    let mut parts = head.splitn(6, ' ');
+                    let mut parts = head.splitn(13, ' ');
                     let bbox = [(); 4].map(|_| parts.next().and_then(|x| x.parse().ok()).unwrap_or(0));
-                    if let (Some(name), Some(dict)) = (parts.next(), parts.next()) {
-                        return Some((dict.to_string(), rest[nl + 1..].to_vec(), bbox, name.to_string()));
+                    let keys = [(); 6].map(|_| parts.next().and_then(|x| x.parse().ok()));
+                    if let (Some(name), Some(charset), Some(dict)) = (parts.next(), parts.next(), parts.next()) {
+                        let charset = charset.strip_prefix('-').unwrap_or(charset).to_string();
+                        return Some(FontProgram { dict: dict.to_string(), data: rest[nl + 1..].to_vec(), bbox, name: name.to_string(), keys, charset });
                     }
                 }
             }
@@ -423,16 +440,27 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
     }
     let ps = format!("{ps}{suffix}");
     let tag = crate::t1subset::subset_tag(&format!("{ps}{variant}"), chars);
-    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
-        Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
-        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.clone()),
+    let mut keys = crate::t1subset::font_keys(&t1.data, t1.l1);
+    if slant != 0.0 {
+        // writet1.c's `t1_modify_italic`
+        let a = keys[3].unwrap_or(0) as f32 - ((slant * 1000.0).round() as f32 * 1E-3).atan() * (180.0 / std::f32::consts::PI);
+        keys[3] = Some(a.round() as i32);
+    }
+    let (prog, l1, l2, l3, name, charset) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
+        Some(sub) => {
+            let charset: String = sub.charset.iter().map(|n| format!("/{}", String::from_utf8_lossy(n))).collect();
+            (sub.data, sub.l1, sub.l2, sub.l3, format!("{tag}+{ps}"), charset)
+        }
+        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.clone(), String::new()),
     };
     let dict = format!("/Length1 {l1} /Length2 {l2} /Length3 {l3}");
     // Compressed hard: the result is cached.
     let data = if compress { deflate(&mut flate2::Compress::new(flate2::Compression::best(), true), &prog) } else { prog };
     if let Some(c) = &cache {
         let mut out = key.into_bytes();
-        out.extend_from_slice(format!("{} {} {} {} {name} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3]).as_bytes());
+        let k: Vec<String> = keys.iter().map(|k| k.map_or("-".into(), |v| v.to_string())).collect();
+        let cs = if charset.is_empty() { "-" } else { &charset };
+        out.extend_from_slice(format!("{} {} {} {} {} {name} {cs} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3], k.join(" ")).as_bytes());
         out.extend_from_slice(&data);
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -442,7 +470,7 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             let _ = std::fs::rename(&tmp, c);
         }
     }
-    Some((dict, data, t1.bbox, name))
+    Some(FontProgram { dict, data, bbox: t1.bbox, name, keys, charset })
 }
 
 /// Appends `suffix` to the name after /FontName in a Type 1 font's clear text.
@@ -1869,7 +1897,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             file_chars.entry(variant(e)).or_default().union(&used[f]);
         }
     }
-    let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
+    let mut file_cache: HashMap<String, (usize, FontProgram)> = HashMap::new();
     let mut enc_objs: HashMap<(String, CharSet), usize> = HashMap::new();
     let mut tounicode_objs: HashMap<(String, Option<String>), usize> = HashMap::new();
     let mut builtin_names: HashMap<String, Option<Vec<Option<Vec<u8>>>>> = HashMap::new();
@@ -1920,26 +1948,36 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
                 let chars = file_chars.get(&key).copied().unwrap_or_default();
                 match font_program(&path, compress, &chars, &ps, enc, e.slant, e.extend) {
-                    Some((dict, data, bbox, tagged)) => {
+                    Some(fp) => {
                         files.push((name.clone(), path.display().to_string()));
                         let id = w.alloc();
-                        w.raw_stream(id, &dict, &data, compress);
-                        file_cache.insert(key.clone(), (id, bbox, tagged.clone()));
-                        Some((id, bbox, tagged))
+                        w.raw_stream(id, &fp.dict, &fp.data, compress);
+                        file_cache.insert(key.clone(), (id, fp.clone()));
+                        Some((id, fp))
                     }
                     None => None,
                 }
             } else {
                 None
             };
-            if let Some((ff, bb, tagged)) = cached {
-                ps = tagged;
+            if let Some((ff, fp)) = cached {
+                ps = fp.name.clone();
+                // writefont.c's `preset_fontmetrics` from the TFM, then the
+                // values the font file gives.
+                let fs = divide_scaled_out(wf.size, ONE_HUNDRED_BP, 6).1;
+                let th = |x: Scaled| divide_scaled_out(x, fs, 3).0;
+                let ch = |c: u8, d: bool| if wf.char_exists(c as u16) { if d { wf.char_depth(c as u16) } else { wf.char_height(c as u16) } } else { 0 };
+                let italic = -((wf.param(1) as f64 / 65536.0).atan() * (180.0 / std::f64::consts::PI));
+                let preset = [th(ch(b'h', false)), th(ch(b'H', false)), (-th(ch(b'y', true))).min(0), th(italic as Scaled), th(if wf.char_exists(b'.' as u16) { wf.char_width(b'.' as u16) / 3 } else { 0 }), th(wf.param(5))];
+                let v: Vec<i32> = (0..6).map(|i| fp.keys[i].unwrap_or(preset[i])).collect();
+                let bb = fp.bbox;
+                let charset = if fp.charset.is_empty() { String::new() } else { format!(" /CharSet ({})", fp.charset) };
                 let did = w.alloc();
                 w.obj(
                     did,
                     &format!(
-                        "<< /Type /FontDescriptor /FontName /{ps} /Flags 4 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile {ff} 0 R >>",
-                        bb[0], bb[1], bb[2], bb[3], bb[3], bb[1], bb[3]
+                        "<< /Type /FontDescriptor /FontName /{ps} /Flags 4 /FontBBox [{} {} {} {}] /Ascent {} /CapHeight {} /Descent {} /ItalicAngle {} /StemV {} /XHeight {}{charset} /FontFile {ff} 0 R >>",
+                        bb[0], bb[1], bb[2], bb[3], v[0], v[1], v[2], v[3], v[4], v[5]
                     ),
                 );
                 desc_ref = format!(" /FontDescriptor {did} 0 R");
