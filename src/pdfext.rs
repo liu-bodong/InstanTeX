@@ -1151,7 +1151,7 @@ impl Engine {
         }
         let name = self.pdf_text();
         let n = String::from_utf8_lossy(&name).into_owned();
-        let Some(path) = self.finder.find(&n, "", "") else {
+        let Some(path) = self.finder.find(&n, "", "tex/") else {
             self.pdf_error("ext1", &format!("cannot find image file '{n}'"));
             return;
         };
