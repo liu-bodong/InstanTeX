@@ -82,10 +82,10 @@ fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
                 ps_name = Some(p.to_string());
             }
         }
-        if has_special {
-            continue; // re-encoded or transformed fonts are not supported yet
-        }
         if let Some(ps) = ps_name {
+            // Re-encoded or transformed fonts are not embedded yet (but they
+            // are not METAFONT fonts either).
+            let pfb = if has_special { None } else { pfb };
             m.entry(tfm.to_string()).or_insert(MapEntry { ps_name: ps, pfb });
         }
     }
@@ -1146,8 +1146,8 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             widths.push(' ');
         }
         let mut desc_ref = String::new();
-        if entry.and_then(|e| e.pfb.as_ref()).is_none() {
-            // No Type 1 font: a bitmap font from METAFONT, as pdfTeX does.
+        if entry.is_none() {
+            // Not in the map: a bitmap font from METAFONT, as pdfTeX does.
             let res = if doc.pk_resolution > 0 { doc.pk_resolution } else { 600 };
             let mode = if doc.pk_mode.is_empty() { "ljfour" } else { &doc.pk_mode };
             let dpi = (res as f64 * font.size as f64 / font.dsize.max(1) as f64).round() as i32;

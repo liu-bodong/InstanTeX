@@ -200,16 +200,21 @@ pub fn find_pk(finder: &crate::files::FileFinder, name: &str, dpi: i32, base: i3
             return Some(c.clone());
         }
     }
-    let out = std::process::Command::new("mktexpk")
-        .args(["--mfmode", mode, "--bdpi", &base.to_string(), "--mag", &format!("{}+{}/{base}", dpi / base, dpi % base), "--dpi", &dpi.to_string(), name])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let made = PathBuf::from(String::from_utf8_lossy(&out.stdout).lines().last()?.trim());
-    if !made.is_file() {
+    // A font mktexpk could not make is not tried again.
+    let failed = cached.as_ref().map(|c| c.with_extension(format!("{dpi}pk.none")));
+    if failed.as_ref().is_some_and(|f| f.is_file()) {
         return None;
     }
+    let made = make_pk(name, dpi, base, mode);
+    if made.is_none() {
+        if let Some(f) = &failed {
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(f, b"");
+        }
+    }
+    let made = made?;
     if let Some(c) = &cached {
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -221,4 +226,15 @@ pub fn find_pk(finder: &crate::files::FileFinder, name: &str, dpi: i32, base: i3
         }
     }
     Some(made)
+}
+
+fn make_pk(name: &str, dpi: i32, base: i32, mode: &str) -> Option<PathBuf> {
+    let out = std::process::Command::new("mktexpk")
+        .args(["--mfmode", mode, "--bdpi", &base.to_string(), "--mag", &format!("{}+{}/{base}", dpi / base, dpi % base), "--dpi", &dpi.to_string(), name])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let made = PathBuf::from(String::from_utf8_lossy(&out.stdout).lines().last()?.trim());
+    made.is_file().then_some(made)
 }
