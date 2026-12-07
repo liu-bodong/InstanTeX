@@ -87,7 +87,8 @@ def typeset(engine, doc, wdir):
     return res
 
 def render(pdf, outdir, n):
-    os.makedirs(outdir, exist_ok=True)
+    shutil.rmtree(outdir, ignore_errors=True)
+    os.makedirs(outdir)
     subprocess.run(['pdftoppm', '-r', '36', '-gray', '-l', str(n), pdf, os.path.join(outdir, 'p')],
                    capture_output=True, timeout=300)
     return sorted(os.path.join(outdir, x) for x in os.listdir(outdir))
