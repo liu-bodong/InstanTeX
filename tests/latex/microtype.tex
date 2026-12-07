@@ -1,0 +1,23 @@
+% Font expansion and character protrusion (microtype), with Latin Modern
+% and with Times, a virtual font. \hbadness=0 lists every line in the log.
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{lipsum}
+\hbadness=0
+\showboxdepth=10 \showboxbreadth=1000
+\begin{document}
+\lipsum[1-3]
+
+``Quoted text, with punctuation.'' And---dashes---here; also a hyphen-ated
+word, a discretionary\-break and \textit{italic text, running for a while.}
+
+{\fontfamily{ptm}\selectfont \lipsum[4-5]\par}
+
+\setbox0\vbox{\hsize=200pt \lipsum[2]}
+\showbox0
+\setbox2\vbox{\unvcopy0 \unskip\unpenalty \global\setbox4\lastbox}
+\message{[\leftmarginkern4][\rightmarginkern4]}
+\setbox2\hbox{\unhcopy4}\showbox2
+\end{document}

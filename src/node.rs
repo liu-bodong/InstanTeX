@@ -59,6 +59,8 @@ pub struct BoxNode {
     pub glue_set: f64,
     /// e-TeX's `box_lr`: 0, `REVERSED` or `DLIST` (a box made in display math mode).
     pub lr: u8,
+    /// Where the box was made, for SyncTeX.
+    pub src: u32,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -146,9 +148,14 @@ pub enum Node {
     Adjust { list: Vec<Node>, pre: bool },
     Disc { pre: Vec<Node>, post: Vec<Node>, replace: u16 },
     Whatsit(Whatsit),
-    Math { subtype: u8, width: Scaled },
-    Glue { glue: Glue, subtype: u8, leader: Option<Box<Node>> },
-    Kern { width: Scaled, subtype: u8 },
+    /// `src` in math, glue and kern nodes and in boxes is where in the input
+    /// the node was made, for SyncTeX (see `synctex.rs`); 0 when unknown.
+    Math { subtype: u8, width: Scaled, src: u32 },
+    Glue { glue: Glue, subtype: u8, leader: Option<Box<Node>>, src: u32 },
+    Kern { width: Scaled, subtype: u8, src: u32 },
+    /// pdfTeX's margin kern from character protrusion: `ch` in `font` sticks
+    /// into the left (`left`) or right margin.
+    MarginKern { width: Scaled, left: bool, font: u16, ch: u16 },
     Penalty(i32),
     /// An unset box from an alignment (§159). `b.glue_order` is the stretch
     /// order and `b.glue_sign` the shrink order, as in TeX.
@@ -290,13 +297,13 @@ impl Node {
         self.precedes_break() || self.is_char()
     }
     pub fn new_glue(g: Glue) -> Node {
-        Node::Glue { glue: g, subtype: NORMAL, leader: None }
+        Node::Glue { glue: g, subtype: NORMAL, leader: None, src: 0 }
     }
     pub fn new_param_glue(g: Glue, code: usize) -> Node {
-        Node::Glue { glue: g, subtype: code as u8 + 1, leader: None }
+        Node::Glue { glue: g, subtype: code as u8 + 1, leader: None, src: 0 }
     }
     pub fn new_kern(w: Scaled) -> Node {
-        Node::Kern { width: w, subtype: NORMAL }
+        Node::Kern { width: w, subtype: NORMAL, src: 0 }
     }
     pub fn as_box(&self) -> Option<&BoxNode> {
         match self {
@@ -335,6 +342,7 @@ impl Node {
             Node::Choice(_) => 15,
             Node::Noad(n) => n.kind,
             Node::Fraction(_) => 25,
+            Node::MarginKern { .. } => 40,
         })
     }
 }

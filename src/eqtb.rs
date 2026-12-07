@@ -73,10 +73,16 @@ pub mod int {
     pub const PDF_PK_RESOLUTION: usize = 60;
     pub const PDF_MAJOR_VERSION: usize = 64;
     pub const PDF_MINOR_VERSION: usize = 65;
+    pub const PDF_PAGEBOX: usize = 67;
+    pub const PDF_INCLUSION_ERRORLEVEL: usize = 68;
+    pub const PDF_ADJUST_SPACING: usize = 73;
+    pub const PDF_PROTRUDE_CHARS: usize = 74;
+    pub const PDF_TRACING_FONTS: usize = 75;
     pub const PDF_OBJCOMPRESSLEVEL: usize = 76;
     pub const PDF_GEN_TOUNICODE: usize = 80;
     pub const PDF_DRAFTMODE: usize = 81;
     pub const PDF_SUPPRESS_WARNING_DUP_DEST: usize = 83;
+    pub const PDF_SUPPRESS_WARNING_PAGE_GROUP: usize = 85;
     pub const TRACING_ASSIGNS: usize = 92;
     pub const TRACING_GROUPS: usize = 93;
     pub const TRACING_IFS: usize = 94;

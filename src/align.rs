@@ -44,7 +44,7 @@ pub struct AlignState {
 }
 
 fn glue_node(g: Glue) -> Node {
-    Node::Glue { glue: g, subtype: TAB_SKIP_SUBTYPE, leader: None }
+    Node::Glue { glue: g, subtype: TAB_SKIP_SUBTYPE, leader: None, src: 0 }
 }
 
 fn order_of(t: &[Scaled; 4]) -> u8 {

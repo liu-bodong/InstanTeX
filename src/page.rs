@@ -1023,15 +1023,31 @@ impl Engine {
             } else {
                 None
             };
-            self.run_whatsits(&mut p, hoff, voff, ph);
-            if pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0 && !self.map_file_reported {
-                // pdfTeX reads its font map when the first page goes out, and says so.
-                self.map_file_reported = true;
-                if let Some(path) = crate::pdf::map_file_path(&self.finder) {
-                    self.print_char(b'{');
-                    self.print(&path.display().to_string());
-                    self.print_char(b'}');
+            let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
+            self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
+            let mut page_group = false;
+            for (name, group) in std::mem::take(&mut self.pdf.image_notes) {
+                self.print(" <");
+                self.print(&name);
+                if group {
+                    if page_group && self.eq.int[int::PDF_SUPPRESS_WARNING_PAGE_GROUP] <= 0 {
+                        self.print_ln();
+                        self.print_ln();
+                        self.print(&format!("pdfTeX warning: pdflatex (file {name}): PDF inclusion: multiple pdfs with page group included in a single page"));
+                        self.print_ln();
+                    }
+                    page_group = true;
                 }
+                self.print(">");
+            }
+            if let Some(mut st) = self.synctex.take() {
+                if let Node::HList(b) | Node::VList(b) = &mut p {
+                    if b.src == 0 {
+                        b.src = self.synctex_src();
+                    }
+                }
+                st.sheet(self.total_pages as usize + 1, &p, hoff, voff, &self.fonts);
+                self.synctex = Some(st);
             }
             self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
             self.total_pages += 1;
@@ -1042,16 +1058,63 @@ impl Engine {
         self.dead_cycles = 0;
     }
 
+    /// pdfTeX prints `{file.enc}` when a re-encoded font is first used.
+    /// pdfTeX also reads its font map when the first font is used, and says so.
+    fn font_first_used(&mut self, f: u16) {
+        // An expanded font is drawn with its base font.
+        let b = self.fonts.get(f as usize).map_or(0, |x| x.ex.blink);
+        let f = if b != 0 { b as u16 } else { f };
+        if !self.fonts_shipped.insert(f) {
+            return;
+        }
+        if !self.map_file_reported {
+            self.map_file_reported = true;
+            if let Some(path) = crate::pdf::map_file_path(&self.finder) {
+                self.print_char(b'{');
+                self.print(&path.display().to_string());
+                self.print_char(b'}');
+            }
+        }
+        let map = crate::pdf::font_map(&self.finder);
+        let Some(font) = self.fonts.get(f as usize) else { return };
+        let name = String::from_utf8_lossy(&font.name).into_owned();
+        let enc = |n: &str| map.get(n).and_then(|e| e.enc);
+        // A virtual font's encodings are those of the fonts it draws with.
+        let mut names = vec![name.clone()];
+        if enc(&name).is_none() {
+            names = crate::vf::base_names(&self.finder, &name);
+        }
+        for name in names {
+            let Some(enc) = enc(&name) else { continue };
+            if self.encodings_shipped.insert(enc.clone()) {
+                if let Some(path) = self.finder.find(&enc, "", "fonts/enc") {
+                    self.print_char(b'{');
+                    self.print(&path.display().to_string());
+                    self.print_char(b'}');
+                }
+            }
+        }
+    }
+
     /// Executes \openout, \write and \closeout nodes in shipping order (§1366),
     /// and resolves pdfTeX's whatsits (late literals, colour stacks,
     /// \pdfsavepos), which need the position on the page.
-    fn run_whatsits(&mut self, p: &mut Node, hoff: Scaled, voff: Scaled, page_height: Scaled) {
+    fn run_whatsits(&mut self, p: &mut Node, hoff: Scaled, voff: Scaled, page_height: Scaled, pdf_out: bool) {
         let v0 = match p {
             Node::HList(b) | Node::VList(b) => b.height,
             _ => 0,
         };
-        let mut f = |w: &mut crate::node::Whatsit, h: Scaled, v: Scaled| {
+        let mut f = |x: crate::pdf::Visit| {
             use crate::node::Whatsit;
+            let (w, h, v) = match x {
+                crate::pdf::Visit::Font(font) => {
+                    if pdf_out {
+                        self.font_first_used(font);
+                    }
+                    return;
+                }
+                crate::pdf::Visit::Whatsit(w, h, v) => (w, h, v),
+            };
             match w {
                 Whatsit::Open { .. } | Whatsit::Write { .. } | Whatsit::Close { .. } => self.out_what(w),
                 Whatsit::LateSpecial { toks } => {

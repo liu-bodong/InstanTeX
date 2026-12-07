@@ -244,6 +244,11 @@ pub struct Engine {
     pub first_count: usize,
     /// Every source file read, indexed by source id (0 is the terminal).
     pub sources: Vec<std::path::PathBuf>,
+    /// The fonts and encoding files pdfTeX has announced in the log.
+    pub fonts_shipped: std::collections::HashSet<u16>,
+    pub encodings_shipped: std::collections::HashSet<String>,
+    /// SyncTeX records, when asked for (`--synctex`).
+    pub synctex: Option<crate::synctex::SyncTex>,
     /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
     pub file_cache: HashMap<std::path::PathBuf, Rc<[u8]>>,
 }
@@ -378,6 +383,9 @@ impl Engine {
             trick_count: 0,
             first_count: 0,
             sources: vec![std::path::PathBuf::new()],
+            synctex: None,
+            fonts_shipped: Default::default(),
+            encodings_shipped: Default::default(),
             file_cache: HashMap::new(),
         };
         e.cs_names = Vec::with_capacity(4096);
@@ -722,8 +730,30 @@ impl Engine {
         self.cur_list.mode
     }
     #[inline]
-    pub fn tail_append(&mut self, n: Node) {
+    pub fn tail_append(&mut self, mut n: Node) {
+        if self.synctex.is_some() {
+            if let Node::Glue { src, .. } | Node::Kern { src, .. } | Node::Math { src, .. } = &mut n {
+                *src = self.synctex_src();
+            } else if let Node::HList(b) | Node::VList(b) = &mut n {
+                if b.src == 0 {
+                    b.src = self.synctex_src();
+                }
+            }
+        }
         self.cur_list.list.push(n);
+    }
+
+    /// Where the input is now, for SyncTeX: the innermost file and its line.
+    pub fn synctex_src(&self) -> u32 {
+        for l in self.input.iter().rev() {
+            if let InputLevel::File(f) = l {
+                if f.terminal {
+                    return 0;
+                }
+                return crate::synctex::pack(f.source, f.line);
+            }
+        }
+        0
     }
 
     // ------------------------------------------------------------------
@@ -1307,5 +1337,33 @@ impl Engine {
     pub fn print_font_id(&mut self, f: usize) {
         let t = self.font_id_text(f);
         self.print_esc_bytes(&t);
+    }
+
+    /// pdfTeX's `print_font_identifier`: the font's name, then its file name
+    /// when \pdftracingfonts > 0, or else how much it is expanded.
+    pub fn print_font_identifier(&mut self, f: usize) {
+        let b = self.fonts[f].ex.blink;
+        self.print_font_id(if b != 0 { b } else { f });
+        if self.eq.int[crate::eqtb::int::PDF_TRACING_FONTS] > 0 {
+            self.print(" (");
+            let name = self.fonts[f].name.clone();
+            self.print_bytes(&name);
+            if self.fonts[f].size != self.fonts[f].dsize {
+                self.print_char(b'@');
+                self.print_scaled(self.fonts[f].size);
+                self.print("pt");
+            }
+            self.print(")");
+        } else {
+            let e = self.fonts[f].ex.ratio;
+            if e != 0 {
+                self.print(" (");
+                if e > 0 {
+                    self.print_char(b'+');
+                }
+                self.print_int(e as i64);
+                self.print(")");
+            }
+        }
     }
 }

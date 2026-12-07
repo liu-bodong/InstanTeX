@@ -13,7 +13,7 @@ fail=0
 norm() {
   sed -e '1,/^\*\*/d' -e '/^Here is how much/,$d' -e '/^Output written on/,$d' "$1" | sed -e 's/ *$//'
 }
-for doc in hello bench; do
+for doc in hello bench microtype; do
   mkdir -p "$work/$doc/ref"
   cp "$here/$doc.tex" "$work/$doc/" && cp "$here/$doc.tex" "$work/$doc/ref/"
   # Twice, so that cross-references come from the .aux file.

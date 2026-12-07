@@ -478,7 +478,10 @@ impl Engine {
                     self.scan_optional_equals();
                     self.scan_int();
                     match crate::tfm::Font::pdf_code_index(n) {
-                        Some(k) => self.fonts[f].set_pdf_code(k, c, self.cur_val),
+                        Some(k) => {
+                            let f = self.code_font(f);
+                            self.fonts[f].set_pdf_code(k, c, self.cur_val)
+                        }
                         None => self.fonts[f].set_tag_code(c as u16, self.cur_val),
                     }
                 }
@@ -778,7 +781,8 @@ impl Engine {
         self.name_in_progress = false;
         let mut found = None;
         for f in 1..self.fonts.len() {
-            if self.fonts[f].name == name && self.fonts[f].area != b"///..." {
+            // pdfTeX loads a font again rather than reuse one set up for expansion.
+            if self.fonts[f].name == name && self.fonts[f].area != b"///..." && self.fonts[f].ex.step == 0 {
                 let fs = self.fonts[f].size;
                 if s > 0 {
                     if s == fs {

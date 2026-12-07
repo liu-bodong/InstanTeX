@@ -659,13 +659,13 @@ impl Engine {
             }
         };
         let subtype = if s == MSKIP_CODE { MU_GLUE } else { crate::node::NORMAL };
-        self.tail_append(Node::Glue { glue: g, subtype, leader: None });
+        self.tail_append(Node::Glue { glue: g, subtype, leader: None, src: 0 });
     }
 
     fn append_kern(&mut self) {
         let s = self.cur_chr as u8;
         self.scan_dimen(s == MU_GLUE, false, false);
-        self.tail_append(Node::Kern { width: self.cur_val, subtype: s });
+        self.tail_append(Node::Kern { width: self.cur_val, subtype: s, src: 0 });
     }
 
     pub fn off_save(&mut self) {
@@ -1158,7 +1158,7 @@ impl Engine {
         if c > COPY_CODE {
             // e-TeX's \pagediscards and \splitdiscards
             let l = std::mem::take(if c == LAST_BOX_CODE { &mut self.page_disc } else { &mut self.split_disc });
-            self.cur_list.list.extend(l);
+            self.cur_list.list.extend(l.into_iter().filter(|n| !matches!(n, Node::MarginKern { .. })));
             return;
         }
         self.scan_register_num();
@@ -1185,7 +1185,8 @@ impl Engine {
                 _ => Vec::new(),
             }
         };
-        self.cur_list.list.extend(list);
+        // pdfTeX drops margin kerns from unboxed material.
+        self.cur_list.list.extend(list.into_iter().filter(|n| !matches!(n, Node::MarginKern { .. })));
     }
 
     fn append_italic_correction(&mut self) {
@@ -1195,7 +1196,7 @@ impl Engine {
             _ => return,
         };
         let w = self.fonts[f].char_italic(c);
-        self.tail_append(Node::Kern { width: w, subtype: EXPLICIT });
+        self.tail_append(Node::Kern { width: w, subtype: EXPLICIT, src: 0 });
     }
 
     fn append_discretionary(&mut self) {
@@ -1318,9 +1319,9 @@ impl Engine {
                 pnode = Node::HList(Box::new(b));
             }
             let delta = ((w - a) as f64 / 2.0 + h as f64 * t - x as f64 * s).round() as Scaled;
-            self.tail_append(Node::Kern { width: delta, subtype: ACC_KERN });
+            self.tail_append(Node::Kern { width: delta, subtype: ACC_KERN, src: 0 });
             self.tail_append(pnode);
-            self.tail_append(Node::Kern { width: -a - delta, subtype: ACC_KERN });
+            self.tail_append(Node::Kern { width: -a - delta, subtype: ACC_KERN, src: 0 });
             self.tail_append(q);
         } else {
             self.tail_append(p);
@@ -1647,6 +1648,9 @@ impl Engine {
         self.scan_int();
         if self.cur_val < 0 {
             17
+        } else if self.cur_val == 18 && self.etex {
+            // web2c keeps stream 18 for \write18 (shell escape).
+            18
         } else if self.cur_val > 15 {
             16
         } else {
@@ -1720,6 +1724,24 @@ impl Engine {
         let q = self.expand_write_toks(toks);
         let old = self.selector;
         let j = stream as usize;
+        if j == 18 && self.etex {
+            // web2c's \write18 in restricted mode, as pdflatex runs by default.
+            let cmd = self.capture(|e| e.token_show(&q));
+            self.selector = if self.eq.int[int::TRACING_ONLINE] <= 0 { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
+            self.print_nl("runsystem(");
+            self.print_bytes(&cmd);
+            self.print(")...");
+            match crate::shell::run_restricted(&cmd, &self.finder.cwd) {
+                crate::shell::Outcome::QuoteError => self.print("quotation error in system command"),
+                crate::shell::Outcome::Disabled => self.print("disabled (restricted)"),
+                crate::shell::Outcome::Ran => self.print("executed safely (allowed)"),
+            }
+            self.print_char(b'.');
+            self.print_nl("");
+            self.print_ln();
+            self.selector = old;
+            return;
+        }
         if j < 16 && self.write_open[j] {
             self.selector = j as u8;
         } else {

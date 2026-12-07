@@ -80,6 +80,28 @@ pub struct Font {
     pub pdf_codes: [Option<Vec<i32>>; 8],
     /// A \letterspacefont: the font whose glyphs are drawn, shifted right by the amount.
     pub letterspace: Option<(usize, Scaled)>,
+    /// The virtual font's packets, loaded when the PDF is written.
+    #[serde(skip)]
+    pub vf: Option<std::sync::Arc<crate::vf::Vf>>,
+    /// pdfTeX's font expansion (\pdffontexpand).
+    pub ex: Expansion,
+}
+
+/// pdfTeX's per-font expansion data. Font numbers are 0 (the null font) when unset.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+pub struct Expansion {
+    /// `pdf_font_step`, `pdf_font_auto_expand`.
+    pub step: i32,
+    pub auto: bool,
+    /// The fonts expanded by the stretch and shrink limits (`pdf_font_stretch`, `pdf_font_shrink`).
+    pub stretch: usize,
+    pub shrink: usize,
+    /// `pdf_font_expand_ratio`: how much this font is expanded, in thousandths.
+    pub ratio: i32,
+    /// `pdf_font_blink`: the base font of an expanded font.
+    pub blink: usize,
+    /// `pdf_font_elink`: the expanded versions of a base font.
+    pub elink: Vec<usize>,
 }
 
 pub const LP_CODE: usize = 0;
@@ -119,6 +141,8 @@ impl Font {
             used: false,
             pdf_codes: Default::default(),
             letterspace: None,
+            vf: None,
+            ex: Expansion::default(),
         }
     }
 
@@ -227,6 +251,28 @@ impl Font {
             256 * lk.op as usize + lk.rem as usize
         } else {
             k
+        }
+    }
+    /// pdfTeX's `get_kern`: the font kern between `lc` and `rc`, or 0.
+    pub fn get_kern(&self, lc: u16, rc: u16) -> Scaled {
+        let ci = self.char_info(lc);
+        if ci.tag != LIG_TAG {
+            return 0;
+        }
+        let mut k = self.lig_kern_start(ci);
+        loop {
+            let Some(&j) = self.lig_kern.get(k) else { return 0 };
+            if j.next as u16 == rc && j.skip <= STOP_FLAG && j.op >= KERN_FLAG {
+                return self.kern_value(j);
+            }
+            if j.skip == 0 {
+                k += 1;
+            } else {
+                if j.skip >= STOP_FLAG {
+                    return 0;
+                }
+                k += j.skip as usize + 1;
+            }
         }
     }
     pub fn kern_value(&self, lk: LigKern) -> Scaled {
@@ -429,6 +475,8 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
         used: false,
             pdf_codes: Default::default(),
             letterspace: None,
+            vf: None,
+        ex: Expansion::default(),
     };
     if bchar <= font.ec && bchar >= font.bc && font.char_exists(bchar) {
         font.false_bchar = NON_CHAR;

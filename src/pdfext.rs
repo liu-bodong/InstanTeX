@@ -98,6 +98,14 @@ pub struct PdfState {
     pub map_lines: Vec<Vec<u8>>,
     pub font_attr: HashMap<usize, Vec<u8>>,
     pub glyph_to_unicode: HashMap<Vec<u8>, Vec<u8>>,
+    /// Images whose file name has been printed (pdfTeX prints `<name>` when
+    /// it writes an image, on the first page that uses it).
+    pub images_written: std::collections::HashSet<i32>,
+    /// Names to print once the page being shipped has been announced.
+    /// Images first written on the page being shipped, and whether each is a PDF page with a group.
+    pub image_notes: Vec<(String, bool)>,
+    /// \pdfmatch's last match: the position and text of the match and its groups.
+    pub last_match: Vec<Option<(usize, Vec<u8>)>>,
 }
 
 impl Default for PdfState {
@@ -133,6 +141,9 @@ impl Default for PdfState {
             map_lines: Vec::new(),
             font_attr: HashMap::new(),
             glyph_to_unicode: HashMap::new(),
+            images_written: Default::default(),
+            image_notes: Vec::new(),
+            last_match: Vec::new(),
         }
     }
 }
@@ -866,13 +877,7 @@ impl Engine {
                 }
             }
             PDF_FONT_EXPAND_CODE => {
-                // read_expand_font: \pdffontexpand f stretch shrink step [autoexpand]
-                self.scan_font_ident();
-                self.scan_optional_equals();
-                self.scan_int();
-                self.scan_int();
-                self.scan_int();
-                self.scan_keyword("autoexpand");
+                self.read_expand_font();
             }
             RESET_TIMER_CODE => self.start_time = std::time::Instant::now(),
             SET_RANDOM_SEED_CODE => {
@@ -997,27 +1002,12 @@ impl Engine {
         }
         let existed = self.pdf.dests.contains_key(&id);
         let n = self.pdf.dest_obj(id.clone());
+        // Only a destination already shipped out counts as a duplicate here;
+        // others are caught when shipped (pdfTeX's `do_dest`).
         if existed && self.pdf.dests_placed.contains(&n) {
-            if self.eq.int[int::PDF_SUPPRESS_WARNING_DUP_DEST] <= 0 {
-                self.pdf_warning("ext4", "destination with the same identifier (", true, false);
-                match &id {
-                    DestId::Name(s) => {
-                        self.print("name{");
-                        self.print_bytes(s);
-                        self.print("}");
-                    }
-                    DestId::Num(k) => {
-                        self.print("num");
-                        self.print_int(*k as i64);
-                    }
-                }
-                self.print(") has been already used, duplicate ignored");
-                self.print_ln();
-                self.show_context();
-            }
+            self.warn_dest_dup(&id);
             return;
         }
-        self.pdf.dests_placed.insert(n);
         self.append_whatsit(Whatsit::PdfDest { n, kind, zoom, width, height, depth });
     }
 
@@ -1034,10 +1024,22 @@ impl Engine {
         if self.scan_keyword("colorspace") {
             self.scan_int();
         }
+        let mut pdf_box = "cropbox";
         for b in ["mediabox", "cropbox", "bleedbox", "trimbox", "artbox"] {
             if self.scan_keyword(b) {
+                pdf_box = b;
                 break;
             }
+        }
+        if pdf_box == "cropbox" {
+            // \pdfpagebox: 1 media, 2 crop, 3 bleed, 4 trim, 5 art.
+            pdf_box = match self.eq.int[int::PDF_PAGEBOX] {
+                1 => "mediabox",
+                3 => "bleedbox",
+                4 => "trimbox",
+                5 => "artbox",
+                _ => "cropbox",
+            };
         }
         let name = self.pdf_text();
         let n = String::from_utf8_lossy(&name).into_owned();
@@ -1046,8 +1048,23 @@ impl Engine {
             return;
         };
         let res = self.eq.int[int::PDF_IMAGE_RESOLUTION];
-        match crate::image::Image::read(&path, page, attr, w, h, d, res) {
-            Ok(im) => {
+        let shown = self.finder.shown_name(&path);
+        let mut warnings = Vec::new();
+        let max_minor = if self.eq.int[int::PDF_INCLUSION_ERRORLEVEL] < 0 { -1 } else { self.eq.int[int::PDF_MINOR_VERSION] };
+        let read = crate::image::Image::read(&path, page, pdf_box, max_minor, attr, w, h, d, res, &mut |m| warnings.push(m));
+        for m in warnings {
+            // pdfTeX's `pdftex_warn` starts with two line ends.
+            self.print_ln();
+            self.print_ln();
+            self.print("pdfTeX warning: pdflatex (file ");
+            self.print(&shown);
+            self.print("): ");
+            self.print(&m);
+            self.print_ln();
+        }
+        match read {
+            Ok(mut im) => {
+                im.name = shown;
                 let k = self.pdf.new_objnum();
                 self.pdf.last_ximage_pages = im.pages;
                 self.pdf.last_ximage_colordepth = im.colordepth;
@@ -1083,8 +1100,39 @@ impl Engine {
 
     /// Handles one pdfTeX whatsit at shipping time; `pos` is its (h, v)
     /// position in sp from the page's top-left corner.
+    /// pdfTeX's `warn_dest_dup`.
+    fn warn_dest_dup(&mut self, id: &DestId) {
+        if self.eq.int[int::PDF_SUPPRESS_WARNING_DUP_DEST] > 0 {
+            return;
+        }
+        self.pdf_warning("ext4", "destination with the same identifier (", true, false);
+        match id {
+            DestId::Name(s) => {
+                self.print("name{");
+                self.print_bytes(s);
+                self.print("}");
+            }
+            DestId::Num(k) => {
+                self.print("num");
+                self.print_int(*k as i64);
+            }
+        }
+        self.print(") has been already used, duplicate ignored");
+        self.print_ln();
+        self.show_context();
+    }
+
     pub fn pdf_ship_whatsit(&mut self, w: &mut Whatsit, pos: (Scaled, Scaled)) {
         match w {
+            Whatsit::PdfDest { n, .. } => {
+                if !self.pdf.dests_placed.insert(*n) {
+                    let n = *n;
+                    if let Some(id) = self.pdf.dests.iter().find(|(_, v)| **v == n).map(|(k, _)| k.clone()) {
+                        self.warn_dest_dup(&id);
+                    }
+                    *w = Whatsit::PdfSimple { code: 0 };
+                }
+            }
             Whatsit::PdfLiteral { late: true, data, .. } => {
                 if let PdfData::Toks(t) = data {
                     let t = t.clone();
@@ -1128,6 +1176,14 @@ impl Engine {
                     _ => cs.page_current.clone(),
                 };
                 *w = if out.is_empty() { Whatsit::PdfSimple { code: 0 } } else { Whatsit::PdfLiteral { mode, late: false, data: PdfData::Str(out) } };
+            }
+            Whatsit::PdfRefXImage { n, .. } => {
+                if self.pdf.images_written.insert(*n) {
+                    if let Some(PdfObj::XImage(im)) = self.pdf.objs.get(n) {
+                        let group = matches!(im.data, crate::image::ImageData::Pdf { group: true, .. });
+                        self.pdf.image_notes.push((im.name.clone(), group));
+                    }
+                }
             }
             Whatsit::PdfSavePos => {
                 let (h, v) = pos;

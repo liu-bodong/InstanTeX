@@ -30,7 +30,7 @@ struct Active {
 #[derive(Clone, Debug)]
 enum Entry {
     Active(Active),
-    Delta([Scaled; 7]),
+    Delta([Scaled; 9]),
 }
 
 #[derive(Clone, Debug)]
@@ -43,9 +43,9 @@ struct Passive {
 struct Lb {
     active: Vec<Entry>,
     passive: Vec<Passive>,
-    active_width: [Scaled; 7],
-    background: [Scaled; 7],
-    break_width: [Scaled; 7],
+    active_width: [Scaled; 9],
+    background: [Scaled; 9],
+    break_width: [Scaled; 9],
     minimal_demerits: [i32; 4],
     minimum_demerits: i32,
     best_place: [Option<usize>; 4],
@@ -55,6 +55,12 @@ struct Lb {
     best_pl_short: [Scaled; 4],
     best_pl_glue: [Scaled; 4],
     disc_width: Scaled,
+    /// The font stretch and shrink of `disc_width` (pdfTeX's `disc_width[7..8]`).
+    disc_width_x: (Scaled, Scaled),
+    /// \pdfadjustspacing > 1, \pdfprotrudechars, and the expansion limits seen.
+    adjust: bool,
+    protrude: i32,
+    ep: crate::microtype::ExpandPars,
     easy_line: i32,
     last_special_line: i32,
     first_width: Scaled,
@@ -136,9 +142,9 @@ impl Engine {
         let mut lb = Lb {
             active: Vec::new(),
             passive: Vec::new(),
-            active_width: [0; 7],
-            background: [0; 7],
-            break_width: [0; 7],
+            active_width: [0; 9],
+            background: [0; 9],
+            break_width: [0; 9],
             minimal_demerits: [AWFUL_BAD; 4],
             minimum_demerits: AWFUL_BAD,
             best_place: [None; 4],
@@ -148,6 +154,10 @@ impl Engine {
             best_pl_short: [0; 4],
             best_pl_glue: [0; 4],
             disc_width: 0,
+            disc_width_x: (0, 0),
+            adjust: self.eq.int[int::PDF_ADJUST_SPACING] > 1,
+            protrude: self.eq.int[int::PDF_PROTRUDE_CHARS],
+            ep: Default::default(),
             easy_line: 0,
             last_special_line: 0,
             first_width: 0,
@@ -281,6 +291,9 @@ impl Engine {
                     prev_p = cur_p;
                     while let Node::Char { font, ch } = list[cur_p] {
                         lb.active_width[1] += self.fonts[font as usize].char_width(ch);
+                        if lb.adjust {
+                            self.add_expand_width(&mut lb, &list, cur_p, 1);
+                        }
                         cur_p += 1;
                     }
                 }
@@ -317,42 +330,64 @@ impl Engine {
                         lb.active_width[2 + g.stretch_order as usize] += g.stretch;
                         lb.active_width[6] += g.shrink;
                     }
-                    Node::Kern { width, subtype } => {
+                    Node::Kern { width, subtype, .. } => {
                         let w = *width;
                         if *subtype == EXPLICIT {
                             self.kern_break(&mut lb, &list, cur_p, auto_breaking);
+                        } else if lb.adjust {
+                            self.add_expand_width(&mut lb, &list, cur_p, 1);
                         }
                         lb.active_width[1] += w;
                     }
-                    Node::Lig { font, ch, .. } => lb.active_width[1] += self.fonts[*font as usize].char_width(*ch),
+                    Node::Lig { font, ch, .. } => {
+                        lb.active_width[1] += self.fonts[*font as usize].char_width(*ch);
+                        if lb.adjust {
+                            self.add_expand_width(&mut lb, &list, cur_p, 1);
+                        }
+                    }
                     Node::Disc { pre, replace, .. } => {
                         // §869
                         let replace = *replace as usize;
                         lb.disc_width = 0;
+                        lb.disc_width_x = (0, 0);
                         if pre.is_empty() {
                             let p = self.eq.int[int::EX_HYPHEN_PENALTY];
                             self.try_break(&mut lb, &list, cur_p, p, true);
                         } else {
                             let mut dw = 0;
-                            for n in pre {
+                            let mut dx = (0, 0);
+                            for (k, n) in pre.iter().enumerate() {
                                 dw += self.simple_width(n, "disc3");
+                                if lb.adjust {
+                                    let (a, b) = self.expand_width(&mut lb, pre, k);
+                                    dx.0 += a;
+                                    dx.1 += b;
+                                }
                             }
                             lb.disc_width = dw;
+                            lb.disc_width_x = dx;
                             lb.active_width[1] += dw;
+                            lb.active_width[7] += dx.0;
+                            lb.active_width[8] += dx.1;
                             let p = self.eq.int[int::HYPHEN_PENALTY];
                             self.try_break(&mut lb, &list, cur_p, p, true);
                             lb.active_width[1] -= dw;
+                            lb.active_width[7] -= dx.0;
+                            lb.active_width[8] -= dx.1;
                         }
                         let mut s = cur_p + 1;
                         for _ in 0..replace {
                             lb.active_width[1] += self.simple_width(&list[s], "disc4");
+                            if lb.adjust {
+                                self.add_expand_width(&mut lb, &list, s, 1);
+                            }
                             s += 1;
                         }
                         prev_p = cur_p;
                         cur_p = s;
                         continue;
                     }
-                    Node::Math { subtype, width } => {
+                    Node::Math { subtype, width, .. } => {
                         let w = *width;
                         auto_breaking = *subtype == AFTER;
                         self.kern_break(&mut lb, &list, cur_p, auto_breaking);
@@ -481,6 +516,51 @@ impl Engine {
         out
     }
 
+    /// The font stretch and shrink of `list[i]` when \pdfadjustspacing > 1.
+    fn expand_width(&mut self, lb: &mut Lb, list: &[Node], i: usize) -> (Scaled, Scaled) {
+        match &list[i] {
+            Node::Char { font, ch } | Node::Lig { font, ch, .. } => {
+                let f = *font as usize;
+                if self.check_expand_pars(&mut lb.ep, f) {
+                    (self.char_stretch(f, *ch), self.char_shrink(f, *ch))
+                } else {
+                    (0, 0)
+                }
+            }
+            Node::Kern { subtype: NORMAL, .. } => self.kern_stretch_shrink(list, i),
+            _ => (0, 0),
+        }
+    }
+
+    fn add_expand_width(&mut self, lb: &mut Lb, list: &[Node], i: usize, sign: Scaled) {
+        let (a, b) = self.expand_width(lb, list, i);
+        lb.active_width[7] += sign * a;
+        lb.active_width[8] += sign * b;
+    }
+
+    /// pdfTeX's `total_pw`: how far the line from active node `r` to `cur_p`
+    /// protrudes into both margins.
+    fn total_pw(&self, lb: &Lb, list: &[Node], r: usize, cur_p: usize) -> Scaled {
+        use crate::microtype::{find_protchar_left, find_protchar_right};
+        let l = match lb.active_at(r).break_node {
+            None => 0,
+            Some(k) => lb.passive[k].cur_break,
+        };
+        let rp = match list.get(cur_p) {
+            Some(Node::Disc { pre, .. }) if !pre.is_empty() => pre.last(),
+            _ => {
+                let prev = if cur_p >= list.len() { list.len().checked_sub(1) } else { cur_p.checked_sub(1) };
+                find_protchar_right(list, l.min(prev.unwrap_or(0)), prev)
+            }
+        };
+        let lp = match list.get(l) {
+            Some(Node::Disc { post, .. }) if !post.is_empty() => post.first(),
+            Some(Node::Disc { replace, .. }) => find_protchar_left(list, (l + 1 + *replace as usize).min(list.len().saturating_sub(1)), true),
+            _ => find_protchar_left(list, l, true),
+        };
+        self.char_pw(lp, true) + self.char_pw(rp, false)
+    }
+
     fn kern_break(&mut self, lb: &mut Lb, list: &[Node], cur_p: usize, auto_breaking: bool) {
         if let Some(n) = list.get(cur_p + 1) {
             if !n.is_char() && auto_breaking && matches!(n, Node::Glue { .. }) {
@@ -515,7 +595,7 @@ impl Engine {
         loop {
             if r < lb.active.len() {
                 if let Entry::Delta(d) = &lb.active[r] {
-                    for i in 1..=6 {
+                    for i in 1..=8 {
                         cur_active_width[i] += d[i];
                     }
                     r += 1;
@@ -534,15 +614,15 @@ impl Engine {
                     // §843
                     if r > 0 && is_delta(&lb.active[r - 1]) {
                         if let Entry::Delta(d) = &mut lb.active[r - 1] {
-                            for i in 1..=6 {
+                            for i in 1..=8 {
                                 d[i] = d[i] - cur_active_width[i] + lb.break_width[i];
                             }
                         }
                     } else if r == 0 {
                         lb.active_width = lb.break_width;
                     } else {
-                        let mut d = [0; 7];
-                        for i in 1..=6 {
+                        let mut d = [0; 9];
+                        for i in 1..=8 {
                             d[i] = lb.break_width[i] - cur_active_width[i];
                         }
                         lb.active.insert(r, Entry::Delta(d));
@@ -602,8 +682,8 @@ impl Engine {
                     lb.minimum_demerits = AWFUL_BAD;
                     // §844
                     if r != lb.active.len() {
-                        let mut d = [0; 7];
-                        for i in 1..=6 {
+                        let mut d = [0; 9];
+                        for i in 1..=8 {
                             d[i] = cur_active_width[i] - lb.break_width[i];
                         }
                         lb.active.insert(r, Entry::Delta(d));
@@ -632,6 +712,26 @@ impl Engine {
             // §851
             let mut artificial_demerits = false;
             let mut shortfall = line_width - cur_active_width[1];
+            if lb.protrude > 1 {
+                shortfall += self.total_pw(lb, list, r, cur_p);
+            }
+            if lb.adjust && shortfall != 0 {
+                // Margin kerns of auto-expanded fonts do not vary with expansion.
+                let (fst, fsh) = (cur_active_width[7], cur_active_width[8]);
+                if shortfall > 0 && fst > 0 {
+                    if fst > shortfall {
+                        shortfall = (fst / (lb.ep.max_stretch_ratio / lb.ep.cur_font_step)) / 2;
+                    } else {
+                        shortfall -= fst;
+                    }
+                } else if shortfall < 0 && fsh > 0 {
+                    if fsh > -shortfall {
+                        shortfall = -((fsh / (lb.ep.max_shrink_ratio / lb.ep.cur_font_step)) / 2);
+                    } else {
+                        shortfall += fsh;
+                    }
+                }
+            }
             let b;
             let fit_class;
             let mut g: Scaled = 0;
@@ -764,7 +864,7 @@ impl Engine {
             if r == 0 {
                 if let Some(Entry::Delta(d)) = lb.active.first() {
                     let d = *d;
-                    for i in 1..=6 {
+                    for i in 1..=8 {
                         lb.active_width[i] += d[i];
                     }
                     cur_active_width = lb.active_width;
@@ -773,18 +873,18 @@ impl Engine {
             } else if is_delta(&lb.active[r - 1]) {
                 if r == lb.active.len() {
                     if let Entry::Delta(d) = &lb.active[r - 1] {
-                        for i in 1..=6 {
+                        for i in 1..=8 {
                             cur_active_width[i] -= d[i];
                         }
                     }
                     lb.active.remove(r - 1);
                     r -= 1;
                 } else if let Entry::Delta(dr) = lb.active[r].clone() {
-                    for i in 1..=6 {
+                    for i in 1..=8 {
                         cur_active_width[i] += dr[i];
                     }
                     if let Entry::Delta(dp) = &mut lb.active[r - 1] {
-                        for i in 1..=6 {
+                        for i in 1..=8 {
                             dp[i] += dr[i];
                         }
                     }
@@ -796,7 +896,7 @@ impl Engine {
 
     /// e-TeX's "Perform computations for last line and goto found": returns
     /// the badness, fitness class and adjustment, or None to fall through.
-    fn last_line_computations(&mut self, lb: &Lb, r: usize, caw: &[Scaled; 7], shortfall: Scaled) -> Option<(i32, usize, Scaled)> {
+    fn last_line_computations(&mut self, lb: &Lb, r: usize, caw: &[Scaled; 9], shortfall: Scaled) -> Option<(i32, usize, Scaled)> {
         let a = lb.active_at(r);
         if a.short == 0 || a.glue <= 0 {
             return None;
@@ -904,11 +1004,23 @@ impl Engine {
                 for _ in 0..t {
                     v += 1;
                     lb.break_width[1] -= self.simple_width(&list[v], "disc1");
+                    if lb.adjust {
+                        let (a, b) = self.expand_width(lb, list, v);
+                        lb.break_width[7] -= a;
+                        lb.break_width[8] -= b;
+                    }
                 }
-                for n in post {
+                for (k, n) in post.iter().enumerate() {
                     lb.break_width[1] += self.simple_width(n, "disc2");
+                    if lb.adjust {
+                        let (a, b) = self.expand_width(lb, post, k);
+                        lb.break_width[7] += a;
+                        lb.break_width[8] += b;
+                    }
                 }
                 lb.break_width[1] += lb.disc_width;
+                lb.break_width[7] += lb.disc_width_x.0;
+                lb.break_width[8] += lb.disc_width_x.1;
                 s = if post.is_empty() { Some(v + 1) } else { None };
             }
         }
@@ -922,7 +1034,7 @@ impl Engine {
                     }
                     Node::Penalty(_) => {}
                     Node::Math { width, .. } => lb.break_width[1] -= *width,
-                    Node::Kern { width, subtype } => {
+                    Node::Kern { width, subtype, .. } => {
                         if *subtype != EXPLICIT {
                             break;
                         }
@@ -932,6 +1044,32 @@ impl Engine {
                 }
                 s += 1;
             }
+        }
+    }
+
+    /// pdfTeX's margin kerns for a line of a paragraph that ends with the
+    /// \rightskip glue: one before the glue or the break item at the right
+    /// end, and one at the very left.
+    fn protrude_line(&mut self, line: &mut Vec<Node>, glue_break: bool, pre_break_end: bool) {
+        use crate::microtype::{find_protchar_left, find_protchar_right};
+        let n = line.len();
+        // `q` is the break item (the \rightskip glue for a glue break).
+        let q = if glue_break { n - 1 } else { n - 2 };
+        let (found, at) = if !glue_break && pre_break_end {
+            (line.get(q), q + 1)
+        } else {
+            (q.checked_sub(1).and_then(|p| find_protchar_right(line, 0, Some(p))), q)
+        };
+        let w = self.char_pw(found, false);
+        if w != 0 && q > 0 {
+            let k = self.new_margin_kern(-w, found.unwrap(), false);
+            line.insert(at, k);
+        }
+        let found = find_protchar_left(line, 0, false);
+        let w = self.char_pw(found, true);
+        if w != 0 {
+            let k = self.new_margin_kern(-w, found.unwrap(), true);
+            line.insert(0, k);
         }
     }
 
@@ -949,6 +1087,10 @@ impl Engine {
             let mut line = std::mem::take(&mut prefix);
             let mut disc_break = false;
             let mut post_disc_break = false;
+            // Where pdfTeX's `q` (the rightmost breakpoint) ends up in `line`,
+            // before the \rightskip glue is added: the break glue becomes it.
+            let mut glue_break = false;
+            let mut pre_break_end = false;
             let rskip = Node::new_param_glue(rs, glue::RIGHT_SKIP);
             if b < n {
                 for i in pos..b {
@@ -957,10 +1099,12 @@ impl Engine {
                 match take(&mut list, b) {
                     Node::Glue { .. } => {
                         line.push(rskip);
+                        glue_break = true;
                         pos = b + 1;
                     }
                     Node::Disc { pre, post, replace } => {
                         line.push(Node::Disc { pre: Vec::new(), post: Vec::new(), replace: 0 });
+                        pre_break_end = !pre.is_empty();
                         line.extend(pre);
                         line.push(rskip);
                         pos = b + 1 + replace as usize;
@@ -971,12 +1115,12 @@ impl Engine {
                         disc_break = true;
                     }
                     Node::Math { subtype, .. } => {
-                        line.push(Node::Math { subtype, width: 0 });
+                        line.push(Node::Math { subtype, width: 0, src: 0 });
                         line.push(rskip);
                         pos = b + 1;
                     }
                     Node::Kern { subtype, .. } => {
-                        line.push(Node::Kern { width: 0, subtype });
+                        line.push(Node::Kern { width: 0, subtype, src: 0 });
                         line.push(rskip);
                         pos = b + 1;
                     }
@@ -992,6 +1136,9 @@ impl Engine {
                 }
                 line.push(rskip);
                 pos = n;
+            }
+            if self.eq.int[int::PDF_PROTRUDE_CHARS] > 0 {
+                self.protrude_line(&mut line, glue_break, pre_break_end);
             }
             // §887
             if !ls.is_zero() {
@@ -1011,7 +1158,7 @@ impl Engine {
             };
             self.adjust_tail = Some(Vec::new());
             self.pre_adjust_tail = Some(Vec::new());
-            let mut bx = self.hpack(line, cur_width, EXACTLY);
+            let mut bx = if self.eq.int[int::PDF_ADJUST_SPACING] > 0 { self.hpack_expand(line, cur_width) } else { self.hpack(line, cur_width, EXACTLY) };
             bx.shift = cur_indent;
             let adj = self.adjust_tail.take().unwrap_or_default();
             let pre = self.pre_adjust_tail.take().unwrap_or_default();

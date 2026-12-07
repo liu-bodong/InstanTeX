@@ -42,11 +42,14 @@ fn num(out: &mut String, x: f64) {
     }
 }
 
-struct MapEntry {
-    ps_name: String,
-    pfb: Option<String>,
-    /// Re-encoded (`.enc`) or transformed (SlantFont, ExtendFont): not embedded yet.
-    special: bool,
+pub struct MapEntry {
+    pub ps_name: String,
+    pub pfb: Option<String>,
+    /// The `.enc` file that re-encodes the font, if any.
+    pub enc: Option<String>,
+    /// `SlantFont` and `ExtendFont`.
+    pub slant: f64,
+    pub extend: f64,
 }
 
 /// Where pdfTeX's font map is.
@@ -57,41 +60,139 @@ pub fn map_file_path(finder: &FileFinder) -> Option<PathBuf> {
     })
 }
 
-fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
-    let mut m = HashMap::new();
-    let Some(path) = map_file_path(finder) else { return m };
-    let Ok(data) = std::fs::read_to_string(path) else { return m };
-    for line in data.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('%') || line.starts_with('#') {
-            continue;
+/// The words of a map line; a `"..."` group is one word, without the quotes.
+fn map_words(line: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
         }
-        let mut parts = line.split_whitespace();
-        let Some(tfm) = parts.next() else { continue };
-        let mut ps_name = None;
-        let mut pfb = None;
-        let mut has_special = false;
-        for p in parts {
-            if let Some(f) = p.strip_prefix("<<").or_else(|| p.strip_prefix('<')).or_else(|| p.strip_prefix("<[")) {
-                if f.ends_with(".pfb") || f.ends_with(".pfa") {
-                    pfb = Some(f.to_string());
-                } else if f.ends_with(".enc") {
-                    has_special = true;
-                }
-            } else if p.starts_with('"') {
-                has_special = true;
-            } else if ps_name.is_none() && !p.chars().all(|c| c.is_ascii_digit()) {
-                ps_name = Some(p.to_string());
-            }
-        }
-        if let Some(ps) = ps_name {
-            // Re-encoded or transformed fonts are not embedded yet (but they
-            // are not METAFONT fonts either).
-            let pfb = if has_special { None } else { pfb };
-            m.entry(tfm.to_string()).or_insert(MapEntry { ps_name: ps, pfb, special: has_special });
+        if let Some(r) = rest.strip_prefix('"') {
+            let end = r.find('"').unwrap_or(r.len());
+            out.push((true, r[..end].to_string()));
+            rest = r.get(end + 1..).unwrap_or("");
+        } else {
+            let end = rest.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(rest.len());
+            out.push((false, rest[..end].to_string()));
+            rest = &rest[end..];
         }
     }
+    out
+}
+
+/// pdftex.map, indexed by TFM name; lines are parsed when looked up. The
+/// file is large (tens of thousands of lines) and a document uses a few of
+/// them, so this is much faster than parsing it all.
+pub struct FontMap {
+    text: String,
+    /// The start of the first line for each TFM name, by a hash of the name
+    /// (checked when looked up; names whose hashes collide are found by a scan).
+    index: crate::fxhash::FxHashMap<u64, usize>,
+}
+
+fn name_hash(s: &[u8]) -> u64 {
+    // FNV-1a: fast for the many short names of the map.
+    s.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+impl FontMap {
+    /// Each map line's start and TFM name.
+    fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        let base = text.as_ptr() as usize;
+        text.split_inclusive('\n').filter_map(move |line| {
+            let b = line.as_bytes();
+            let i = b.iter().position(|&c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))?;
+            if b[i] == b'%' || b[i] == b'#' {
+                return None;
+            }
+            let j = b[i..].iter().position(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'"')).map_or(b.len(), |k| i + k);
+            // Splitting at ASCII bytes keeps the slice valid UTF-8.
+            Some((line.as_ptr() as usize - base, &line[i..j]))
+        })
+    }
+
+    fn new(text: String) -> FontMap {
+        let mut index = crate::fxhash::FxHashMap::default();
+        for (start, name) in Self::lines(&text) {
+            index.entry(name_hash(name.as_bytes())).or_insert(start);
+        }
+        FontMap { text, index }
+    }
+
+    fn line_start(&self, tfm: &str) -> Option<usize> {
+        let start = *self.index.get(&name_hash(tfm.as_bytes()))?;
+        let first = self.text[start..].trim_start().split(|c: char| c.is_whitespace() || c == '"').next();
+        if first == Some(tfm) {
+            return Some(start);
+        }
+        Self::lines(&self.text).find(|(_, n)| *n == tfm).map(|(s, _)| s)
+    }
+
+    /// The entry for a TFM name.
+    pub fn get(&self, tfm: &str) -> Option<MapEntry> {
+        let start = self.line_start(tfm)?;
+        let line = self.text[start..].lines().next().unwrap_or("").trim();
+        let words = map_words(line);
+        let mut e = MapEntry { ps_name: String::new(), pfb: None, enc: None, slant: 0.0, extend: 1.0 };
+        for (quoted, p) in words.iter().skip(1) {
+            if *quoted {
+                // PostScript code: `0.167 SlantFont`, `1.2 ExtendFont`, `TeXBase1Encoding ReEncodeFont`.
+                let toks: Vec<&str> = p.split_whitespace().collect();
+                for (i, t) in toks.iter().enumerate() {
+                    let arg = || i.checked_sub(1).and_then(|j| toks[j].parse::<f64>().ok());
+                    match *t {
+                        "SlantFont" => e.slant = arg().unwrap_or(0.0),
+                        "ExtendFont" => e.extend = arg().unwrap_or(1.0),
+                        _ => {}
+                    }
+                }
+            } else if let Some(f) = p.strip_prefix("<<").or_else(|| p.strip_prefix("<[")).or_else(|| p.strip_prefix('<')) {
+                if f.ends_with(".enc") {
+                    e.enc = Some(f.to_string());
+                } else if f.ends_with(".pfb") || f.ends_with(".pfa") {
+                    e.pfb = Some(f.to_string());
+                }
+            } else if e.ps_name.is_empty() && !p.chars().all(|c| c.is_ascii_digit()) {
+                e.ps_name = p.to_string();
+            }
+        }
+        (!e.ps_name.is_empty()).then_some(e)
+    }
+}
+
+/// The font map, read once per process (and again only if the file changes).
+pub fn font_map(finder: &FileFinder) -> std::sync::Arc<FontMap> {
+    use std::sync::{Arc, Mutex};
+    type Cached = Option<(PathBuf, Option<(u64, u128)>, Arc<FontMap>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let Some(path) = map_file_path(finder) else { return Arc::new(FontMap::new(String::new())) };
+    let stamp = crate::snapshot::file_stamp(&path);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, st, m)) = c.as_ref() {
+        if *p == path && *st == stamp {
+            return m.clone();
+        }
+    }
+    let m = Arc::new(FontMap::new(std::fs::read_to_string(&path).unwrap_or_default()));
+    *c = Some((path, stamp, m.clone()));
     m
+}
+
+/// Reads a PostScript encoding vector (`/Name [ /a /b ... ] def`).
+fn read_enc(data: &str) -> Vec<Option<Vec<u8>>> {
+    let mut v = Vec::with_capacity(256);
+    let text: String = data.lines().map(|l| l.split('%').next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+    if let (Some(a), Some(b)) = (text.find('['), text.rfind(']')) {
+        for t in text[a + 1..b].split_whitespace() {
+            if let Some(n) = t.strip_prefix('/') {
+                v.push(if n == ".notdef" { None } else { Some(n.as_bytes().to_vec()) });
+            }
+        }
+    }
+    v.resize(256, None);
+    v
 }
 
 struct Type1 {
@@ -108,14 +209,17 @@ struct Type1 {
 ///
 /// The program is subset to the glyphs of `chars`; the result's last part is
 /// the font name to use, `ps` with the subset tag.
-fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str) -> Option<(String, Vec<u8>, [i32; 4], String)> {
+/// `enc` is the font map's encoding (its name and glyphs), `slant` and
+/// `extend` its `SlantFont` and `ExtendFont`, applied to the /FontMatrix.
+fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<(String, Vec<u8>, [i32; 4], String)> {
     let stamp = crate::snapshot::file_stamp(path)?;
-    let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
+    let variant = format!("{} {slant} {extend}", enc.map_or("", |e| e.0.as_str()));
+    let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n{variant}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
     let cache = crate::files::cache_base().map(|b| {
         use std::hash::{Hash, Hasher};
         // One file per font, so that it is replaced when the glyphs change.
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (path, compress).hash(&mut h);
+        (path, compress, &variant).hash(&mut h);
         b.join("fonts").join(format!("{:016x}", h.finish()))
     });
     if let Some(c) = &cache {
@@ -132,9 +236,12 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             }
         }
     }
-    let t1 = read_pfb(&std::fs::read(path).ok()?)?;
-    let tag = crate::t1subset::subset_tag(ps, chars);
-    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag) {
+    let mut t1 = read_pfb(&std::fs::read(path).ok()?)?;
+    if slant != 0.0 || extend != 1.0 {
+        transform_font_matrix(&mut t1, slant, extend);
+    }
+    let tag = crate::t1subset::subset_tag(&format!("{ps}{variant}"), chars);
+    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
         Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
         None => (t1.data, t1.l1, t1.l2, t1.l3, ps.to_string()),
     };
@@ -154,6 +261,27 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
         }
     }
     Some((dict, data, t1.bbox, name))
+}
+
+/// Applies `SlantFont` and `ExtendFont` to a Type 1 font's /FontMatrix, as
+/// pdfTeX does when it embeds a slanted or extended font.
+fn transform_font_matrix(t1: &mut Type1, slant: f64, extend: f64) {
+    let clear = &t1.data[..t1.l1];
+    let Some(k) = clear.windows(11).position(|w| w == b"/FontMatrix") else { return };
+    let Some(a) = clear[k..].iter().position(|&c| c == b'[' || c == b'{').map(|i| k + i) else { return };
+    let Some(b) = clear[a..].iter().position(|&c| c == b']' || c == b'}').map(|i| a + i) else { return };
+    let nums: Vec<f64> = String::from_utf8_lossy(&clear[a + 1..b]).split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    if nums.len() != 6 {
+        return;
+    }
+    // [a b c d e f] * [extend 0 slant 1 0 0]
+    let m = [nums[0] * extend, nums[1] * extend, nums[0] * slant + nums[2], nums[1] * slant + nums[3], nums[4], nums[5]];
+    let text = format!("{} {} {} {} {} {}", m[0], m[1], m[2], m[3], m[4], m[5]);
+    let mut data = t1.data[..a + 1].to_vec();
+    data.extend_from_slice(text.as_bytes());
+    data.extend_from_slice(&t1.data[b..]);
+    t1.l1 = t1.l1 + data.len() - t1.data.len();
+    t1.data = data;
 }
 
 fn read_pfb(bytes: &[u8]) -> Option<Type1> {
@@ -393,6 +521,8 @@ struct Out<'a> {
     c: String,
     in_text: bool,
     cur_font: Option<usize>,
+    /// The horizontal scale of the text matrix, for expanded fonts.
+    cur_scale: f64,
     in_tj: bool,
     /// PDF's idea of the current text x (bp), and the baseline y (bp) of the open run.
     pdf_x: f64,
@@ -419,6 +549,7 @@ impl<'a> Out<'a> {
             c: String::with_capacity(8192),
             in_text: false,
             cur_font: None,
+            cur_scale: 1.0,
             in_tj: false,
             pdf_x: 0.0,
             pdf_y: f64::NAN,
@@ -459,8 +590,37 @@ impl<'a> Out<'a> {
     }
 
     fn char(&mut self, f: usize, c: u16, h: Scaled, v: Scaled) {
+        // A font made by font expansion is drawn with its base font, scaled horizontally.
+        let ex = &self.fonts[f].ex;
+        if ex.blink != 0 {
+            return self.char_e(ex.blink, c, h, v, ex.ratio);
+        }
+        self.char_e(f, c, h, v, 0)
+    }
+
+    /// Draws `c` of `f` expanded by `e` thousandths.
+    fn char_e(&mut self, f: usize, c: u16, h: Scaled, v: Scaled, e: i32) {
         if let Some((base, shift)) = self.fonts[f].letterspace {
-            return self.char(base, c, h + shift, v);
+            return self.char_e(base, c, h + shift, v, e);
+        }
+        let fonts = self.fonts;
+        if let Some(vf) = &fonts[f].vf {
+            // pdfTeX expands the fonts a virtual font uses, but not its movements.
+            let width = |g: usize, ch: u16| fonts.get(g).map_or(0, |x| crate::arith::round_xn_over_d(x.char_width(ch), 1000 + e, 1000));
+            let mut ops = Vec::new();
+            crate::vf::run(vf, c, fonts[f].size, h, v, &width, &mut |op| ops.push(op));
+            for op in ops {
+                match op {
+                    crate::vf::Op::Char { font, c, h, v } => {
+                        // A virtual font may use another virtual font, but not itself.
+                        if font != f {
+                            self.char_e(font, c, h, v, e);
+                        }
+                    }
+                    crate::vf::Op::Rule { h, v, w, ht } => self.rule(h, v, w, ht),
+                }
+            }
+            return;
         }
         let font = &self.fonts[f];
         let fs = bp(font.size);
@@ -470,7 +630,9 @@ impl<'a> Out<'a> {
             self.in_text = true;
             self.pdf_y = f64::NAN;
         }
-        if self.cur_font != Some(f) {
+        let scale = (1000 + e) as f64 / 1000.0;
+        if self.cur_font != Some(f) || self.cur_scale != scale {
+            self.cur_scale = scale;
             self.close_tj();
             let _ = write!(self.c, "/F{f} ");
             num(&mut self.c, fs);
@@ -479,7 +641,7 @@ impl<'a> Out<'a> {
             self.pdf_y = f64::NAN;
         }
         self.used[f].insert(c as u8);
-        let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / fs } else { 0.0 };
+        let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / (fs * scale) } else { 0.0 };
         if self.in_tj && (self.pdf_y - y).abs() < 1e-6 && adj.abs() < 30000.0 {
             if adj.abs() >= 0.01 {
                 self.c.push(')');
@@ -488,7 +650,8 @@ impl<'a> Out<'a> {
             }
         } else {
             self.close_tj();
-            self.c.push_str("1 0 0 1 ");
+            num(&mut self.c, scale);
+            self.c.push_str(" 0 0 1 ");
             num(&mut self.c, x);
             self.c.push(' ');
             num(&mut self.c, y);
@@ -510,7 +673,7 @@ impl<'a> Out<'a> {
         // Advance by the width PDF will use (from /Widths, rounded like we write it).
         let w = font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0;
         let w = (w * 1000.0).round() / 1000.0;
-        self.pdf_x = x + w * fs / 1000.0;
+        self.pdf_x = x + w * fs * scale / 1000.0;
     }
 
     fn rule(&mut self, h: Scaled, v: Scaled, wd: Scaled, ht: Scaled) {
@@ -733,7 +896,7 @@ impl<'a> Out<'a> {
                         cur_h += *width;
                     }
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     let mut rule_wd = g.width - cur_g;
                     Self::glue_amount(b, g, &mut cur_glue, &mut cur_g);
                     rule_wd += cur_g;
@@ -785,7 +948,7 @@ impl<'a> Out<'a> {
                     }
                     cur_h += rule_wd;
                 }
-                Node::Kern { width, .. } | Node::Math { width, .. } => cur_h += *width,
+                Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => cur_h += *width,
                 _ => {}
             }
         }
@@ -843,7 +1006,7 @@ impl<'a> Out<'a> {
                         self.whatsit(w, b, left_edge, top_edge + b.height, left_edge, cur_v);
                     }
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     let mut rule_ht = g.width - cur_g;
                     Self::glue_amount(b, g, &mut cur_glue, &mut cur_g);
                     rule_ht += cur_g;
@@ -1068,6 +1231,9 @@ fn has(s: &[u8], key: &str) -> bool {
 /// so that the log says the PDF does not look as it should.
 pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> (Vec<u8>, Vec<String>) {
     let mut warnings = Vec::new();
+    // Virtual fonts bring the real fonts they draw with.
+    let with_vf = crate::vf::attach(fonts, finder);
+    let fonts: &[Font] = with_vf.as_deref().unwrap_or(fonts);
     let st = doc.pdf;
     let compress = doc.compress;
     let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None, pending: compress.then(Vec::new), in_stream: Vec::new() };
@@ -1125,15 +1291,33 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         }
     }
     // Fonts
-    let map = load_map(finder);
-    // Each font file is subset to the characters of every font that uses it.
+    let font_map = font_map(finder);
+    let map: HashMap<String, MapEntry> = fonts.iter().filter_map(|f| {
+        let name = String::from_utf8_lossy(&f.name).into_owned();
+        let e = font_map.get(&name)?;
+        Some((name, e))
+    }).collect();
+    // Encoding vectors from the map's .enc files.
+    let mut encodings: HashMap<String, Option<(String, Vec<Option<Vec<u8>>>)>> = HashMap::new();
+    for e in map.values() {
+        if let Some(enc) = &e.enc {
+            encodings.entry(enc.clone()).or_insert_with(|| {
+                let path = finder.find(enc, "", "fonts/enc")?;
+                Some((enc.clone(), read_enc(&std::fs::read_to_string(path).ok()?)))
+            });
+        }
+    }
+    // A font file is embedded once for each way it is used (encoding, slant,
+    // extension), subset to the characters of every font that uses it so.
+    let variant = |e: &MapEntry| format!("{}|{}|{}|{}", e.pfb.as_deref().unwrap_or(""), e.enc.as_deref().unwrap_or(""), e.slant, e.extend);
     let mut file_chars: HashMap<String, CharSet> = HashMap::new();
     for (f, font) in fonts.iter().enumerate() {
-        if let Some(pfb) = map.get(String::from_utf8_lossy(&font.name).as_ref()).and_then(|e| e.pfb.clone()) {
-            file_chars.entry(pfb).or_default().union(&used[f]);
+        if let Some(e) = map.get(String::from_utf8_lossy(&font.name).as_ref()).filter(|e| e.pfb.is_some()) {
+            file_chars.entry(variant(e)).or_default().union(&used[f]);
         }
     }
     let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
+    let mut enc_objs: HashMap<(String, CharSet), usize> = HashMap::new();
     let mut font_res = String::from("/Font << ");
     for (f, font) in fonts.iter().enumerate() {
         if used[f].is_empty() {
@@ -1161,24 +1345,21 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 write_type3(&mut w, font_ids[f], font, &glyphs, &used[f], dpi, compress);
                 continue;
             }
-            warnings.push(if finder.find(&name, ".vf", "fonts/vf").is_some() {
-                format!("font {name} is a virtual font: virtual fonts are not supported yet")
-            } else {
-                format!("font {name} could not be found or embedded")
-            });
-        } else if entry.is_some_and(|e| e.special) {
-            warnings.push(format!("font {name} is re-encoded or transformed: such fonts are not supported yet"));
+            warnings.push(format!("font {name} could not be found or embedded"));
         }
-        if let Some(pfb) = entry.and_then(|e| e.pfb.clone()) {
-            let cached = if let Some(c) = file_cache.get(&pfb) {
+        let enc = entry.and_then(|e| e.enc.as_ref()).and_then(|n| encodings.get(n)).and_then(|e| e.as_ref());
+        if let Some(e) = entry.filter(|e| e.pfb.is_some()) {
+            let pfb = e.pfb.clone().unwrap_or_default();
+            let key = variant(e);
+            let cached = if let Some(c) = file_cache.get(&key) {
                 Some(c.clone())
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
-                let chars = file_chars.get(&pfb).copied().unwrap_or_default();
-                match font_program(&path, compress, &chars, &ps) {
+                let chars = file_chars.get(&key).copied().unwrap_or_default();
+                match font_program(&path, compress, &chars, &ps, enc, e.slant, e.extend) {
                     Some((dict, data, bbox, tagged)) => {
                         let id = w.alloc();
                         w.raw_stream(id, &dict, &data, compress);
-                        file_cache.insert(pfb.clone(), (id, bbox, tagged.clone()));
+                        file_cache.insert(key.clone(), (id, bbox, tagged.clone()));
                         Some((id, bbox, tagged))
                     }
                     None => None,
@@ -1198,6 +1379,28 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 );
                 desc_ref = format!(" /FontDescriptor {did} 0 R");
             }
+        }
+        if let Some((enc_name, glyphs)) = enc {
+            // The characters used, named by the encoding, as pdfTeX writes them.
+            let id = *enc_objs.entry((enc_name.clone(), used[f])).or_insert_with(|| {
+                let mut d = String::from("<< /Type /Encoding /Differences [");
+                let mut prev: Option<u8> = None;
+                for c in used[f].iter() {
+                    if prev.map_or(true, |p| p as u16 + 1 != c as u16) {
+                        let _ = write!(d, " {c}");
+                    }
+                    let n = glyphs[c as usize].as_deref().unwrap_or(b".notdef");
+                    let mut nm = Vec::new();
+                    crate::pdfread::write_name(n, &mut nm);
+                    d.push_str(&String::from_utf8_lossy(&nm));
+                    prev = Some(c);
+                }
+                d.push_str("] >>");
+                let id = w.alloc();
+                w.obj(id, &d);
+                id
+            });
+            let _ = write!(desc_ref, " /Encoding {id} 0 R");
         }
         w.obj(
             font_ids[f],
@@ -1246,6 +1449,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         w.stream(n as usize, &d, c.as_bytes(), compress);
     }
     // Other objects made by primitives
+    let mut pdf_copies = HashMap::new();
     for &n in &objnums {
         let id = *n as usize;
         match st.objs.get(n) {
@@ -1270,7 +1474,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 w.buf.extend_from_slice(b);
                 w.buf.extend_from_slice(b"\nendobj\n");
             }
-            Some(crate::pdfext::PdfObj::XImage(im)) => write_image(&mut w, id, im),
+            Some(crate::pdfext::PdfObj::XImage(im)) => write_image(&mut w, id, im, &mut pdf_copies),
             _ => {}
         }
     }
@@ -1493,9 +1697,18 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     (w.buf, warnings)
 }
 
-fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {
+/// Objects already copied from included PDF files: (file, object) to id.
+type PdfCopies = HashMap<(usize, u32), usize>;
+
+fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image, copies: &mut PdfCopies) {
     let attr = im.attr.as_ref().map(|a| format!("{} ", String::from_utf8_lossy(a))).unwrap_or_default();
     match &im.data {
+        crate::image::ImageData::Pdf { data, page, bbox, rotate, .. } => {
+            if write_pdf_page(w, id, data, *page, *bbox, *rotate, &attr, copies).is_err() {
+                // The file was read when \pdfximage ran; draw nothing if it is unusable now.
+                w.stream(id, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"", false);
+            }
+        }
         crate::image::ImageData::Jpeg { data, components } => {
             let cs = match components {
                 1 => "/DeviceGray",
@@ -1525,6 +1738,123 @@ fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {
     }
 }
 
+/// A number for a PDF dictionary: up to 6 decimals, without trailing zeros.
+fn fnum(x: f64) -> String {
+    let s = format!("{x:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX does:
+/// its contents, with the resources they use copied over. The form maps the
+/// page's box (rotated as the page says) onto the unit square, so it is
+/// placed like a bitmap image.
+#[allow(clippy::too_many_arguments)]
+fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64, attr: &str, copies: &mut PdfCopies) -> Result<(), String> {
+    use crate::pdfread::{get, write_dict, write_obj, Obj, PdfFile};
+    let f = PdfFile::open(data)?;
+    let pages = f.pages();
+    let p = pages.get(page as usize - 1).ok_or("no such page")?;
+    // Objects are shared by every inclusion of the same file, as in pdfTeX.
+    let file_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut h);
+        h.finish() as usize
+    };
+    let mut queue: Vec<(u32, usize)> = Vec::new();
+    let mut map = |n: u32, _g: u16, w: &mut Writer, queue: &mut Vec<(u32, usize)>| -> usize {
+        *copies.entry((file_key, n)).or_insert_with(|| {
+            let id = w.alloc();
+            queue.push((n, id));
+            id
+        })
+    };
+    let [llx, lly, urx, ury] = bbox;
+    let (bw, bh) = ((urx - llx).max(1e-6), (ury - lly).max(1e-6));
+    let m = match rotate {
+        90 => [0.0, -1.0 / bw, 1.0 / bh, 0.0, -lly / bh, urx / bw],
+        180 => [-1.0 / bw, 0.0, 0.0, -1.0 / bh, urx / bw, ury / bh],
+        270 => [0.0, 1.0 / bw, -1.0 / bh, 0.0, ury / bh, -llx / bw],
+        _ => [1.0 / bw, 0.0, 0.0, 1.0 / bh, -llx / bw, -lly / bh],
+    };
+    let mut dict: Vec<u8> = Vec::new();
+    let _ = write!(
+        dict,
+        "/Type /XObject /Subtype /Form {attr}/FormType 1 /BBox [{} {} {} {}] /Matrix [{}] /Resources ",
+        fnum(llx),
+        fnum(lly),
+        fnum(urx),
+        fnum(ury),
+        m.iter().map(|x| fnum(*x)).collect::<Vec<_>>().join(" ")
+    );
+    write_obj(&p.resources, &mut dict, &mut |n, g| map(n, g, w, &mut queue));
+    if let Some(g) = get(&p.dict, "Group") {
+        dict.extend_from_slice(b" /Group ");
+        write_obj(g, &mut dict, &mut |n, gg| map(n, gg, w, &mut queue));
+    }
+    // The contents: one stream is copied as it is; several are decoded and joined.
+    let contents = get(&p.dict, "Contents").map(|c| f.resolve(c)).unwrap_or(Obj::Null);
+    let streams: Vec<Obj> = match contents {
+        Obj::Array(v) => v.iter().map(|x| f.resolve(x)).collect(),
+        o @ Obj::Stream(..) => vec![o],
+        _ => vec![],
+    };
+    let mut body: Vec<u8> = Vec::new();
+    if let [Obj::Stream(d, a, b)] = &streams[..] {
+        let raw = &data[*a..*b];
+        for k in ["Filter", "DecodeParms"] {
+            if let Some(v) = get(d, k) {
+                body.push(b' ');
+                crate::pdfread::write_name(k.as_bytes(), &mut body);
+                body.push(b' ');
+                write_obj(&f.resolve(v), &mut body, &mut |n, g| map(n, g, w, &mut queue));
+            }
+        }
+        w.begin(id);
+        w.buf.extend_from_slice(b"<< ");
+        w.buf.extend_from_slice(&dict);
+        w.buf.extend_from_slice(&body);
+        let _ = IoWrite::write_fmt(&mut w.buf, format_args!(" /Length {} >>\nstream\n", raw.len()));
+        w.buf.extend_from_slice(raw);
+        w.buf.extend_from_slice(b"\nendstream\nendobj\n");
+    } else {
+        let mut content = Vec::new();
+        for s in &streams {
+            if let Obj::Stream(d, a, b) = s {
+                content.extend_from_slice(&f.decode(d, &data[*a..*b])?);
+                content.push(b'\n');
+            }
+        }
+        let z = deflate(w.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::default(), true)), &content);
+        w.raw_stream(id, &String::from_utf8_lossy(&dict), &z, true);
+    }
+    // The objects the page's resources refer to, and the ones they refer to.
+    while let Some((n, nid)) = queue.pop() {
+        let o = f.get(n);
+        let mut out = Vec::new();
+        match &o {
+            // A page reached from the resources (an annotation's /P, say) is not copied.
+            Obj::Dict(d) if matches!(get(d, "Type"), Some(Obj::Name(t)) if t == b"Page" || t == b"Pages") => out.extend_from_slice(b"null"),
+            Obj::Stream(d, a, b) => {
+                let raw = data[*a..*b].to_vec();
+                write_dict(d, &mut out, &mut |n, g| map(n, g, w, &mut queue), &["Length"]);
+                out.truncate(out.len() - 2);
+                let _ = write!(out, "/Length {} >>\nstream\n", raw.len());
+                w.begin(nid);
+                w.buf.extend_from_slice(&out);
+                w.buf.extend_from_slice(&raw);
+                w.buf.extend_from_slice(b"\nendstream\nendobj\n");
+                continue;
+            }
+            _ => write_obj(&o, &mut out, &mut |n, g| map(n, g, w, &mut queue)),
+        }
+        // Everything written by `write_obj` is ASCII.
+        w.obj(nid, &String::from_utf8_lossy(&out));
+    }
+    Ok(())
+}
+
 // ----------------------------------------------------------------------
 // Shipping-time traversal
 
@@ -1550,12 +1880,20 @@ fn glue_step(b: GlueSet, g: &Glue, cur_glue: &mut f64, cur_g: &mut Scaled) -> Sc
     d
 }
 
+/// What `walk_whatsits` meets: a whatsit with its position, or a character
+/// of a font.
+pub enum Visit<'a> {
+    Whatsit(&'a mut Whatsit, Scaled, Scaled),
+    Font(u16),
+}
+
 /// Visits the whatsits of a box being shipped, in the order `hlist_out` and
 /// `vlist_out` meet them, with the position (h, v) where each is output, in
 /// sp, for the box placed with its reference point at (h0, v0) (`v0` is the
 /// baseline of an hbox and the top of a vbox plus its height, as in TeX).
-/// Leader boxes are visited once.
-pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+/// Leader boxes are visited once. Characters are reported by their font, so
+/// that what pdfTeX prints when a font is first used comes in order.
+pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(Visit)) {
     match n {
         Node::HList(b) => walk_h(b, h0, v0, f),
         Node::VList(b) => walk_v(b, h0, v0, f),
@@ -1563,7 +1901,7 @@ pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(&mu
     }
 }
 
-fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(Visit)) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     for p in b.list.iter_mut() {
@@ -1582,10 +1920,10 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
                 }
                 cur_h += bx.width;
             }
-            Node::Char { .. } | Node::Lig { .. } => {}
+            Node::Char { font, .. } | Node::Lig { font, .. } => f(Visit::Font(*font)),
             Node::Rule { width, .. } => cur_h += *width,
             Node::Whatsit(w) => {
-                f(w, cur_h, base_line);
+                f(Visit::Whatsit(w, cur_h, base_line));
                 if let Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. } = w {
                     cur_h += *width;
                 }
@@ -1597,13 +1935,13 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
                 }
                 cur_h += d;
             }
-            Node::Kern { width, .. } | Node::Math { width, .. } => cur_h += *width,
+            Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => cur_h += *width,
             _ => {}
         }
     }
 }
 
-fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(Visit)) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     let left_edge = cur_h;
@@ -1633,10 +1971,10 @@ fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut 
                 if let Whatsit::PdfRefXForm { height, depth, .. } | Whatsit::PdfRefXImage { height, depth, .. } = w {
                     let (ht, dp) = (*height, *depth);
                     cur_v += ht;
-                    f(w, left_edge, cur_v);
+                    f(Visit::Whatsit(w, left_edge, cur_v));
                     cur_v += dp;
                 } else {
-                    f(w, left_edge, cur_v);
+                    f(Visit::Whatsit(w, left_edge, cur_v));
                 }
             }
             Node::Glue { glue: g, leader, .. } => {

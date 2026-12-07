@@ -805,11 +805,7 @@ impl Engine {
             let stem = path.file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_default();
             self.job_name = stem;
         }
-        let shown = if path.starts_with(&self.finder.cwd) {
-            path.strip_prefix(&self.finder.cwd).map(|p| format!("./{}", p.display())).unwrap_or_default()
-        } else {
-            path.display().to_string()
-        };
+        let shown = self.finder.shown_name(&path);
         if self.term_offset + shown.len() > self.max_print_line - 2 {
             self.print_ln();
         } else if self.term_offset > 0 || self.file_offset > 0 {
