@@ -7,44 +7,118 @@ use crate::fxhash::FxHashMap as HashMap;
 use std::rc::Rc;
 
 /// Liang patterns for one language as a trie over lowercase letter codes
-/// (0 stands for the word boundary `.`).
-#[derive(serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
+/// (0 stands for the word boundary `.`). Nodes are numbered from 0, the root.
+/// \patterns builds it in nested form; it is stored flat, so that a format
+/// with many languages loads with a few copies.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(from = "FlatTrie", into = "FlatTrie")]
 pub struct Trie {
-    /// Children of each node, sorted by letter.
-    children: Vec<Vec<(u16, u32)>>,
+    /// Children of each node, sorted by letter, while patterns are added.
+    build: Option<Vec<Vec<(u16, u32)>>>,
     /// Digits of the pattern ending at each node (len = depth + 1), if any.
-    digits: Vec<Option<Box<[u8]>>>,
+    build_digits: Vec<Option<Box<[u8]>>>,
+    flat: FlatTrie,
+}
+
+/// A trie in flat arrays: node `n`'s children are `letters[first[n]..first[n + 1]]`
+/// (sorted) and the same range of `targets`; its digits are
+/// `digits[dfirst[n]..dfirst[n + 1]]`, empty if no pattern ends there.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default, Debug)]
+pub struct FlatTrie {
+    #[serde(with = "crate::rawvec")]
+    first: Vec<u32>,
+    #[serde(with = "crate::rawvec")]
+    letters: Vec<u16>,
+    #[serde(with = "crate::rawvec")]
+    targets: Vec<u32>,
+    #[serde(with = "crate::rawvec")]
+    dfirst: Vec<u32>,
+    #[serde(with = "crate::rawvec")]
+    digits: Vec<u8>,
+}
+
+impl From<FlatTrie> for Trie {
+    fn from(flat: FlatTrie) -> Trie {
+        Trie { build: None, build_digits: Vec::new(), flat }
+    }
+}
+
+impl From<Trie> for FlatTrie {
+    fn from(t: Trie) -> FlatTrie {
+        let Some(children) = t.build else { return t.flat };
+        let mut f = FlatTrie::default();
+        for (ch, d) in children.iter().zip(&t.build_digits) {
+            f.first.push(f.letters.len() as u32);
+            f.letters.extend(ch.iter().map(|e| e.0));
+            f.targets.extend(ch.iter().map(|e| e.1));
+            f.dfirst.push(f.digits.len() as u32);
+            f.digits.extend_from_slice(d.as_deref().unwrap_or(&[]));
+        }
+        f.first.push(f.letters.len() as u32);
+        f.dfirst.push(f.digits.len() as u32);
+        f
+    }
+}
+
+impl Default for Trie {
+    fn default() -> Trie {
+        Trie::new()
+    }
 }
 
 impl Trie {
     fn new() -> Trie {
-        Trie { children: vec![Vec::new()], digits: vec![None] }
+        Trie { build: Some(vec![Vec::new()]), build_digits: vec![None], flat: FlatTrie::default() }
     }
     /// Inserts a pattern; returns true if it was already present.
     fn insert(&mut self, letters: &[u16], digits: Vec<u8>) -> bool {
+        if self.build.is_none() {
+            // Back to nested form (patterns added after a format was loaded).
+            let f = std::mem::take(&mut self.flat);
+            let nodes = f.first.len().saturating_sub(1);
+            self.build = Some((0..nodes).map(|n| (f.first[n] as usize..f.first[n + 1] as usize).map(|i| (f.letters[i], f.targets[i])).collect()).collect());
+            self.build_digits = (0..nodes).map(|n| {
+                let d = &f.digits[f.dfirst[n] as usize..f.dfirst[n + 1] as usize];
+                (!d.is_empty()).then(|| d.into())
+            }).collect();
+        }
+        let children = self.build.as_mut().unwrap();
         let mut n = 0usize;
         for &c in letters {
-            n = match self.children[n].binary_search_by_key(&c, |e| e.0) {
-                Ok(i) => self.children[n][i].1 as usize,
+            n = match children[n].binary_search_by_key(&c, |e| e.0) {
+                Ok(i) => children[n][i].1 as usize,
                 Err(i) => {
-                    self.children.push(Vec::new());
-                    self.digits.push(None);
-                    let id = (self.children.len() - 1) as u32;
-                    self.children[n].insert(i, (c, id));
+                    children.push(Vec::new());
+                    self.build_digits.push(None);
+                    let id = (children.len() - 1) as u32;
+                    children[n].insert(i, (c, id));
                     id as usize
                 }
             };
         }
-        self.digits[n].replace(digits.into_boxed_slice()).is_some()
+        self.build_digits[n].replace(digits.into_boxed_slice()).is_some()
     }
     #[inline]
     fn child(&self, n: usize, c: u16) -> Option<usize> {
-        let ch = &self.children[n];
-        if ch.len() <= 8 {
-            ch.iter().find(|e| e.0 == c).map(|e| e.1 as usize)
-        } else {
-            ch.binary_search_by_key(&c, |e| e.0).ok().map(|i| ch[i].1 as usize)
+        if let Some(children) = &self.build {
+            let ch = &children[n];
+            return ch.binary_search_by_key(&c, |e| e.0).ok().map(|i| ch[i].1 as usize);
         }
+        let f = &self.flat;
+        let (a, b) = (f.first[n] as usize, f.first[n + 1] as usize);
+        let ls = &f.letters[a..b];
+        let i = if ls.len() <= 8 { ls.iter().position(|&l| l == c) } else { ls.binary_search(&c).ok() };
+        i.map(|i| f.targets[a + i] as usize)
+    }
+    /// The digits of the pattern that ends at node `n`.
+    #[inline]
+    fn digits(&self, n: usize) -> Option<&[u8]> {
+        if self.build.is_some() {
+            return self.build_digits[n].as_deref();
+        }
+        let f = &self.flat;
+        let d = &f.digits[f.dfirst[n] as usize..f.dfirst[n + 1] as usize];
+        (!d.is_empty()).then_some(d)
     }
 }
 
@@ -94,7 +168,7 @@ impl Hyphenator {
                             Some(c) => n = c,
                             None => break,
                         }
-                        if let Some(d) = &trie.digits[n] {
+                        if let Some(d) = trie.digits(n) {
                             for (i, &v) in d.iter().enumerate() {
                                 if v == 0 {
                                     continue;

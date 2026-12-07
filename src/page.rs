@@ -1075,18 +1075,17 @@ impl Engine {
                 self.print_char(b'}');
             }
         }
-        if self.map_encodings.is_none() {
-            self.map_encodings = Some(crate::pdf::map_encodings(&self.finder));
-        }
+        let map = crate::pdf::font_map(&self.finder);
         let Some(font) = self.fonts.get(f as usize) else { return };
         let name = String::from_utf8_lossy(&font.name).into_owned();
+        let enc = |n: &str| map.get(n).and_then(|e| e.enc);
         // A virtual font's encodings are those of the fonts it draws with.
         let mut names = vec![name.clone()];
-        if !self.map_encodings.as_ref().is_some_and(|m| m.contains_key(&name)) {
+        if enc(&name).is_none() {
             names = crate::vf::base_names(&self.finder, &name);
         }
         for name in names {
-            let Some(enc) = self.map_encodings.as_ref().and_then(|m| m.get(&name)).cloned() else { continue };
+            let Some(enc) = enc(&name) else { continue };
             if self.encodings_shipped.insert(enc.clone()) {
                 if let Some(path) = self.finder.find(&enc, "", "fonts/enc") {
                     self.print_char(b'{');

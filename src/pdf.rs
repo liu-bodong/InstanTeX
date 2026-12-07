@@ -42,14 +42,14 @@ fn num(out: &mut String, x: f64) {
     }
 }
 
-struct MapEntry {
-    ps_name: String,
-    pfb: Option<String>,
+pub struct MapEntry {
+    pub ps_name: String,
+    pub pfb: Option<String>,
     /// The `.enc` file that re-encodes the font, if any.
-    enc: Option<String>,
+    pub enc: Option<String>,
     /// `SlantFont` and `ExtendFont`.
-    slant: f64,
-    extend: f64,
+    pub slant: f64,
+    pub extend: f64,
 }
 
 /// Where pdfTeX's font map is.
@@ -82,19 +82,61 @@ fn map_words(line: &str) -> Vec<(bool, String)> {
     out
 }
 
-fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
-    let mut m = HashMap::new();
-    let Some(path) = map_file_path(finder) else { return m };
-    let Ok(data) = std::fs::read_to_string(path) else { return m };
-    for line in data.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('%') || line.starts_with('#') {
-            continue;
+/// pdftex.map, indexed by TFM name; lines are parsed when looked up. The
+/// file is large (tens of thousands of lines) and a document uses a few of
+/// them, so this is much faster than parsing it all.
+pub struct FontMap {
+    text: String,
+    /// The start of the first line for each TFM name, by a hash of the name
+    /// (checked when looked up; names whose hashes collide are found by a scan).
+    index: crate::fxhash::FxHashMap<u64, usize>,
+}
+
+fn name_hash(s: &[u8]) -> u64 {
+    // FNV-1a: fast for the many short names of the map.
+    s.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+impl FontMap {
+    /// Each map line's start and TFM name.
+    fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        let base = text.as_ptr() as usize;
+        text.split_inclusive('\n').filter_map(move |line| {
+            let b = line.as_bytes();
+            let i = b.iter().position(|&c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))?;
+            if b[i] == b'%' || b[i] == b'#' {
+                return None;
+            }
+            let j = b[i..].iter().position(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'"')).map_or(b.len(), |k| i + k);
+            // Splitting at ASCII bytes keeps the slice valid UTF-8.
+            Some((line.as_ptr() as usize - base, &line[i..j]))
+        })
+    }
+
+    fn new(text: String) -> FontMap {
+        let mut index = crate::fxhash::FxHashMap::default();
+        for (start, name) in Self::lines(&text) {
+            index.entry(name_hash(name.as_bytes())).or_insert(start);
         }
+        FontMap { text, index }
+    }
+
+    fn line_start(&self, tfm: &str) -> Option<usize> {
+        let start = *self.index.get(&name_hash(tfm.as_bytes()))?;
+        let first = self.text[start..].trim_start().split(|c: char| c.is_whitespace() || c == '"').next();
+        if first == Some(tfm) {
+            return Some(start);
+        }
+        Self::lines(&self.text).find(|(_, n)| *n == tfm).map(|(s, _)| s)
+    }
+
+    /// The entry for a TFM name.
+    pub fn get(&self, tfm: &str) -> Option<MapEntry> {
+        let start = self.line_start(tfm)?;
+        let line = self.text[start..].lines().next().unwrap_or("").trim();
         let words = map_words(line);
-        let Some((_, tfm)) = words.first() else { continue };
         let mut e = MapEntry { ps_name: String::new(), pfb: None, enc: None, slant: 0.0, extend: 1.0 };
-        for (quoted, p) in &words[1..] {
+        for (quoted, p) in words.iter().skip(1) {
             if *quoted {
                 // PostScript code: `0.167 SlantFont`, `1.2 ExtendFont`, `TeXBase1Encoding ReEncodeFont`.
                 let toks: Vec<&str> = p.split_whitespace().collect();
@@ -116,16 +158,26 @@ fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
                 e.ps_name = p.to_string();
             }
         }
-        if !e.ps_name.is_empty() {
-            m.entry(tfm.to_string()).or_insert(e);
-        }
+        (!e.ps_name.is_empty()).then_some(e)
     }
-    m
 }
 
-/// The `.enc` file of each re-encoded font in the font map, by TFM name.
-pub fn map_encodings(finder: &FileFinder) -> HashMap<String, String> {
-    load_map(finder).into_iter().filter_map(|(k, e)| Some((k, e.enc?))).collect()
+/// The font map, read once per process (and again only if the file changes).
+pub fn font_map(finder: &FileFinder) -> std::sync::Arc<FontMap> {
+    use std::sync::{Arc, Mutex};
+    type Cached = Option<(PathBuf, Option<(u64, u128)>, Arc<FontMap>)>;
+    static CACHE: Mutex<Cached> = Mutex::new(None);
+    let Some(path) = map_file_path(finder) else { return Arc::new(FontMap::new(String::new())) };
+    let stamp = crate::snapshot::file_stamp(&path);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, st, m)) = c.as_ref() {
+        if *p == path && *st == stamp {
+            return m.clone();
+        }
+    }
+    let m = Arc::new(FontMap::new(std::fs::read_to_string(&path).unwrap_or_default()));
+    *c = Some((path, stamp, m.clone()));
+    m
 }
 
 /// Reads a PostScript encoding vector (`/Name [ /a /b ... ] def`).
@@ -1239,7 +1291,12 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         }
     }
     // Fonts
-    let map = load_map(finder);
+    let font_map = font_map(finder);
+    let map: HashMap<String, MapEntry> = fonts.iter().filter_map(|f| {
+        let name = String::from_utf8_lossy(&f.name).into_owned();
+        let e = font_map.get(&name)?;
+        Some((name, e))
+    }).collect();
     // Encoding vectors from the map's .enc files.
     let mut encodings: HashMap<String, Option<(String, Vec<Option<Vec<u8>>>)>> = HashMap::new();
     for e in map.values() {
