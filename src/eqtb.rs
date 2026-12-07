@@ -386,12 +386,20 @@ impl Eqtb {
         int[int::MAX_DEAD_CYCLES] = 25;
         int[int::ESCAPE_CHAR] = b'\\' as i32;
         int[int::END_LINE_CHAR] = b'\r' as i32;
+        int[int::PDF_COMPRESS_LEVEL] = 9;
+        int[int::PDF_DECIMAL_DIGITS] = 3;
+        int[int::PDF_IMAGE_RESOLUTION] = 72;
+        int[int::PDF_MAJOR_VERSION] = 1;
+        int[int::PDF_MINOR_VERSION] = 4;
         let n_int = int.len();
         let mut dimens = vec![0; dimen::COUNT + NUM_REGS];
         for d in [dimen::PDF_IGNORED_DIMEN, dimen::PDF_EACH_LINE_HEIGHT, dimen::PDF_EACH_LINE_DEPTH, dimen::PDF_FIRST_LINE_HEIGHT, dimen::PDF_LAST_LINE_DEPTH] {
             dimens[d] = -65536000;
         }
         dimens[dimen::PDF_PX_DIMEN] = 65782; // one bp
+        // pdfTeX's initial values (§"\pdfTeX\ basic"), set even without a format.
+        dimens[dimen::PDF_H_ORIGIN] = (473628672 + 50) / 100; // one true inch
+        dimens[dimen::PDF_V_ORIGIN] = (473628672 + 50) / 100;
         let n_dimen = dimen::COUNT + NUM_REGS;
         let n_glue = glue::COUNT + 2 * NUM_REGS;
         let n_toks = toks::COUNT + NUM_REGS;

@@ -119,6 +119,23 @@ pub struct PdfState {
     pub last_match: Vec<Option<(usize, Vec<u8>)>>,
     /// Whether whatsits are being resolved inside a form rather than a page.
     pub form_mode: bool,
+    /// Object numbers reserved for font dictionaries by \pdffontobjnum.
+    pub font_objs: HashMap<usize, i32>,
+    /// The number in each form's and image's resource name (/Fm<n>, /Im<n>):
+    /// pdfTeX counts forms and images separately, from 1.
+    pub xobj_names: HashMap<i32, i32>,
+    pub xform_count: i32,
+    /// Fonts given \pdfnobuiltintounicode: no ToUnicode CMap from their built-in encoding.
+    pub nobuiltin_tounicode: std::collections::HashSet<usize>,
+    pub ximage_count: i32,
+    /// `fixed_decimal_digits`: \pdfdecimaldigits when the first page was shipped.
+    pub decimal_digits: Option<u8>,
+    /// The positions of the open \\pdfsave's of the page or form being shipped.
+    #[serde(skip)]
+    pub pos_stack: Vec<(Scaled, Scaled)>,
+    /// The height of the page after which each form was shipped: pdfTeX's
+    /// `cur_page_height`, which a form's text moves the origin to.
+    pub form_page_height: HashMap<i32, Scaled>,
     /// Forms whose whatsits have been resolved, and forms referenced on the
     /// page being shipped that are still to be resolved (pdfTeX's
     /// `pdf_xform_list`).
@@ -163,6 +180,14 @@ impl Default for PdfState {
             image_notes: Vec::new(),
             last_match: Vec::new(),
             form_mode: false,
+            font_objs: HashMap::new(),
+            xobj_names: HashMap::new(),
+            xform_count: 0,
+            nobuiltin_tounicode: Default::default(),
+            decimal_digits: None,
+            form_page_height: HashMap::new(),
+            pos_stack: Vec::new(),
+            ximage_count: 0,
             forms_shipped: Default::default(),
             forms_pending: Vec::new(),
         }
@@ -183,6 +208,16 @@ impl PdfState {
         }
         let n = self.new_objnum();
         self.dests.insert(id, n);
+        n
+    }
+
+    /// The object number of a font's dictionary, for \pdffontobjnum.
+    pub fn font_obj(&mut self, f: usize) -> i32 {
+        if let Some(&n) = self.font_objs.get(&f) {
+            return n;
+        }
+        let n = self.new_objnum();
+        self.font_objs.insert(f, n);
         n
     }
 
@@ -224,7 +259,7 @@ pub fn pdf_str(s: &[u8]) -> Vec<u8> {
     if s[i] == b'(' && s[j] == b')' {
         return s.to_vec();
     }
-    if s[i] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
+    if s[i] == b'<' && s[j] == b'>' && s.len().is_multiple_of(2) && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
         return s.to_vec();
     }
     let mut o = Vec::with_capacity(s.len() + 2);
@@ -261,6 +296,17 @@ impl Engine {
         self.error();
         self.fatal = Some(format!("pdfTeX error ({t}): {p}"));
         self.stop_requested = true;
+    }
+
+    /// web2c's `pdftex_warn`, with no file open.
+    pub fn pdftex_warn(&mut self, m: &str) {
+        self.print_ln();
+        self.print_ln();
+        self.print("pdfTeX warning: ");
+        self.print(self.invocation_name);
+        self.print(": ");
+        self.print(m);
+        self.print_ln();
     }
 
     pub fn pdf_warning(&mut self, t: &str, p: &str, prepend_nl: bool, append_nl: bool) {
@@ -326,8 +372,10 @@ impl Engine {
         (w, h, d)
     }
 
-    /// `scan_action` plus `write_action`: the action dictionary as text.
-    fn scan_action(&mut self) -> Option<Vec<u8>> {
+    /// `scan_action` plus `write_action`: the action dictionary as text, and
+    /// the action as \showbox displays it (after ` action`).
+    /// The display is text, each part marked when pdfTeX shows it with `print_mark`.
+    fn scan_action(&mut self) -> Option<(Vec<u8>, Vec<(Vec<u8>, bool)>)> {
         #[derive(PartialEq)]
         enum T {
             User,
@@ -346,7 +394,9 @@ impl Engine {
             return None;
         };
         if t == T::User {
-            return Some(self.pdf_text());
+            let u = self.pdf_text();
+            let shown = vec![(b" user".to_vec(), false), (u.clone(), true)];
+            return Some((u, shown));
         }
         let file = if self.scan_keyword("file") { Some(self.pdf_text()) } else { None };
         let mut struct_id: Option<Vec<u8>> = None;
@@ -417,6 +467,27 @@ impl Engine {
             self.pdf_error("ext1", "`newwindow'/`nonewwindow' must be used with `goto' and `file' option");
             return None;
         }
+        let mut shown = Vec::new();
+        if let Some(f) = &file {
+            shown.push((b" file".to_vec(), false));
+            shown.push((f.clone(), true));
+        }
+        let kind = match t {
+            T::Page => " page",
+            T::Goto => " goto",
+            _ => " thread",
+        };
+        match &id {
+            _ if t == T::Page => {
+                shown.push((format!("{kind}{page}").into_bytes(), false));
+                shown.push((page_toks.clone(), true));
+            }
+            DestId::Name(s) => {
+                shown.push((format!("{kind} name").into_bytes(), false));
+                shown.push((s.clone(), true));
+            }
+            DestId::Num(n) => shown.push((format!("{kind} num{n}").into_bytes(), false)),
+        }
         // write_action
         let mut o: Vec<u8> = b"<< ".to_vec();
         if let Some(f) = &file {
@@ -481,7 +552,7 @@ impl Engine {
             T::User => {}
         }
         o.extend_from_slice(b" >>");
-        Some(o)
+        Some((o, shown))
     }
 
     fn thread_obj(&mut self, id: DestId) -> i32 {
@@ -629,6 +700,8 @@ impl Engine {
                 };
                 let k = self.pdf.new_objnum();
                 self.pdf.objs.insert(k, PdfObj::XForm { b, attr, resources, width, height, depth });
+                self.pdf.xform_count += 1;
+                self.pdf.xobj_names.insert(k, self.pdf.xform_count);
                 self.pdf.last_xform = k;
             }
             PDF_REFXFORM_CODE => {
@@ -701,13 +774,15 @@ impl Engine {
                 let (width, height, depth) = self.scan_alt_rule();
                 let attr = if self.scan_keyword("attr") { Some(PdfData::Str(self.pdf_text())) } else { None };
                         let user = self.scan_keyword("user");
-                let action = if user {
-                    self.pdf_text()
+                let (action, shown) = if user {
+                    let u = self.pdf_text();
+                    let shown = vec![(b" user".to_vec(), false), (u.clone(), true)];
+                    (u, shown)
                 } else {
                     let Some(a) = self.scan_action() else { return };
                     a
                 };
-                self.append_whatsit(Whatsit::PdfStartLink { n: k, width, height, depth, attr, action: PdfData::Str(action), user });
+                self.append_whatsit(Whatsit::PdfStartLink { n: k, width, height, depth, attr, action: PdfData::Str(action), user, shown });
                 self.pdf.last_link = k;
             }
             PDF_END_LINK_CODE => {
@@ -744,14 +819,14 @@ impl Engine {
                         self.pdf_error("ext1", "num identifier must be positive");
                         return;
                     }
-                    self.cur_val.to_string().into_bytes()
+                    DestId::Num(self.cur_val)
                 } else if self.scan_keyword("name") {
-                    self.pdf_text()
+                    DestId::Name(self.pdf_text())
                 } else {
                     self.pdf_error("ext1", "identifier type missing");
                     return;
                 };
-                self.append_whatsit(Whatsit::PdfThread { start: c == PDF_START_THREAD_CODE, width, height, depth, attr, id: PdfData::Str(id) });
+                self.append_whatsit(Whatsit::PdfThread { start: c == PDF_START_THREAD_CODE, width, height, depth, attr, id });
             }
             PDF_END_THREAD_CODE => {
                 if self.check_pdfoutput("\\pdfendthread", true) {
@@ -800,7 +875,7 @@ impl Engine {
                 if self.scan_keyword("openaction") {
                     if self.pdf.catalog_openaction != 0 {
                         self.pdf_error("ext1", "duplicate of openaction");
-                    } else if let Some(a) = self.scan_action() {
+                    } else if let Some((a, _)) = self.scan_action() {
                         let n = self.pdf.new_objnum();
                         self.pdf.objs.insert(n, PdfObj::Body(a));
                         if ok {
@@ -870,7 +945,17 @@ impl Engine {
             PDF_GLYPH_TO_UNICODE_CODE => {
                 let a = self.pdf_text();
                 let b = self.pdf_text();
-                self.pdf.glyph_to_unicode.insert(a, b);
+                match crate::tounicode::def_value(&a, &b) {
+                    Ok(v) => {
+                        self.pdf.glyph_to_unicode.insert(a, v);
+                    }
+                    Err(m) => {
+                        // pdfTeX's `pdftex_warn`, with no file open.
+                        self.print_ln();
+                        self.print_ln();
+                        self.pdftex_warn(&m);
+                    }
+                }
             }
             PDF_NOBUILTIN_TOUNICODE_CODE => {
                 if !self.check_pdfoutput("\\pdfnobuiltintounicode", true) {
@@ -880,6 +965,7 @@ impl Engine {
                 if self.cur_val == 0 {
                     self.pdf_error("font", "invalid font identifier");
                 }
+                self.pdf.nobuiltin_tounicode.insert(self.cur_val as usize);
             }
             PDF_INTERWORD_SPACE_ON_CODE | PDF_INTERWORD_SPACE_OFF_CODE | PDF_FAKE_SPACE_CODE | PDF_RUNNING_LINK_OFF_CODE | PDF_RUNNING_LINK_ON_CODE => {
                 let name = match c {
@@ -913,7 +999,7 @@ impl Engine {
 
     fn do_outline(&mut self) {
         let attr = if self.scan_keyword("attr") { Some(self.pdf_text()) } else { None };
-        let Some(action) = self.scan_action() else { return };
+        let Some((action, _)) = self.scan_action() else { return };
         let count = if self.scan_keyword("count") {
             self.scan_int();
             self.cur_val
@@ -1030,7 +1116,7 @@ impl Engine {
             self.warn_dest_dup(&id);
             return;
         }
-        self.append_whatsit(Whatsit::PdfDest { n, kind, zoom, width, height, depth });
+        self.append_whatsit(Whatsit::PdfDest { n, id, kind, zoom, width, height, depth });
     }
 
     fn scan_image(&mut self) {
@@ -1078,7 +1164,9 @@ impl Engine {
             // pdfTeX's `pdftex_warn` starts with two line ends.
             self.print_ln();
             self.print_ln();
-            self.print("pdfTeX warning: pdflatex (file ");
+            self.print("pdfTeX warning: ");
+            self.print(self.invocation_name);
+            self.print(" (file ");
             self.print(&shown);
             self.print("): ");
             self.print(&m);
@@ -1091,6 +1179,8 @@ impl Engine {
                 self.pdf.last_ximage_pages = im.pages;
                 self.pdf.last_ximage_colordepth = im.colordepth;
                 self.pdf.objs.insert(k, PdfObj::XImage(Box::new(im)));
+                self.pdf.ximage_count += 1;
+                self.pdf.xobj_names.insert(k, self.pdf.ximage_count);
                 self.pdf.last_ximage = k;
             }
             Err(e) => self.pdf_error("ext1", &e),
@@ -1219,6 +1309,19 @@ impl Engine {
                 self.pdf.last_x_pos = h;
                 self.pdf.last_y_pos = v;
             }
+            // utils.c's `checkpdfsave` and `checkpdfrestore`: a restore should be
+            // where its save was. (pos is in PDF coordinates; the differences
+            // are TeX's, which go down.)
+            Whatsit::PdfSave => self.pdf.pos_stack.push(pos),
+            Whatsit::PdfRestore => match self.pdf.pos_stack.pop() {
+                None => self.pdftex_warn("\\pdfrestore: missing \\pdfsave"),
+                Some((h0, v0)) => {
+                    let (dh, dv) = (pos.0 - h0, v0 - pos.1);
+                    if dh != 0 || dv != 0 {
+                        self.pdftex_warn(&format!("Misplaced \\pdfrestore by ({}sp, {}sp)", dh as u32, dv as u32));
+                    }
+                }
+            },
             _ => {}
         }
     }

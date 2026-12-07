@@ -74,6 +74,8 @@ pub struct GroupData {
 
 #[derive(Clone)]
 pub struct Engine {
+    /// The name pdfTeX's warnings give the program: pdflatex or pdftex.
+    pub invocation_name: &'static str,
     // --- equivalents and grouping
     pub eq: Eqtb,
     pub cur_level: u16,
@@ -333,6 +335,7 @@ impl Engine {
             ini_version: true,
             dump_requested: false,
             map_file_reported: false,
+            invocation_name: "pdftex",
             checkpoint: None,
             term_record: None,
             resumed: false,
@@ -490,12 +493,7 @@ impl Engine {
     }
 
     pub(crate) fn fix_date_and_time(&mut self) {
-        let secs = std::env::var("SOURCE_DATE_EPOCH")
-            .ok()
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or_else(|| {
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-            });
+        let secs = tex_clock_secs();
         let days = secs.div_euclid(86400);
         let tod = secs.rem_euclid(86400);
         // civil from days (Howard Hinnant's algorithm)
@@ -1373,4 +1371,16 @@ impl Engine {
             }
         }
     }
+}
+
+/// The time behind `\time`, `\day`, `\month` and `\year`, in seconds since
+/// 1970: `$SOURCE_DATE_EPOCH` when `$FORCE_SOURCE_DATE` is 1, as in web2c
+/// (which otherwise uses the clock; `$SOURCE_DATE_EPOCH` alone only fixes
+/// the PDF's dates), else now.
+pub fn tex_clock_secs() -> i64 {
+    let forced = std::env::var("FORCE_SOURCE_DATE").is_ok_and(|v| v == "1");
+    forced
+        .then(|| std::env::var("SOURCE_DATE_EPOCH").ok()?.trim().parse::<i64>().ok())
+        .flatten()
+        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
 }

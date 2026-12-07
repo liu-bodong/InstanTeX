@@ -83,11 +83,7 @@ impl Walk<'_> {
                     let _ = writeln!(self.out, ":{width},{ht},{dp}");
                     cur_h += *width;
                 }
-                Node::Whatsit(w) => {
-                    if let Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. } = w {
-                        cur_h += *width;
-                    }
-                }
+                Node::Whatsit(Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. }) => cur_h += *width,
                 Node::Glue { glue, src, .. } => {
                     cur_h += glue_step(b, glue, &mut cur_glue, &mut cur_g);
                     self.rec('g', *src, cur_h, base);

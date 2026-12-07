@@ -336,6 +336,8 @@ impl Engine {
 
     /// Appends characters with ligatures and kerns. Returns true if a non-character
     /// token has been fetched (TeX's `goto reswitch`).
+    // tex.web clears `lig_present` in `wrapup` even where it is set again.
+    #[allow(unused_assignments)]
     fn main_loop(&mut self) -> bool {
         self.adjust_space_factor();
         let main_f = self.eq.cur_font;
@@ -413,7 +415,7 @@ impl Engine {
                     st = St::Move1;
                 }
                 St::Move1 => {
-                    st = if lig_stack.last().map_or(false, |t| t.is_char) { St::Move2 } else { St::MoveLig };
+                    st = if lig_stack.last().is_some_and(|t| t.is_char) { St::Move2 } else { St::MoveLig };
                 }
                 St::Move2 => {
                     let f = &self.fonts[main_f];
@@ -566,7 +568,7 @@ impl Engine {
 
     fn font_space_glue(&self, f: usize) -> Glue {
         let font = &self.fonts[f];
-        Glue { width: font.param(2), stretch: font.param(3), shrink: font.param(4), stretch_order: 0, shrink_order: 0 }
+        Glue { width: font.param(2), stretch: font.param(3), shrink: font.param(4), ..Glue::ZERO }
     }
 
     fn append_normal_space(&mut self) {

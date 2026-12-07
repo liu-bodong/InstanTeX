@@ -1,0 +1,24 @@
+% pdfTeX's object references, article threads, links and destinations.
+\pdfoutput=1 \pdfcompresslevel=0
+\pdfpagewidth=300pt \pdfpageheight=300pt \hsize=200pt \vsize=250pt \parindent=0pt
+\font\x=cmr10 at 12pt
+\immediate\write16{FONTOBJ \pdffontobjnum\x\space PAGEREF \pdfpageref 2}
+\setbox0\hbox{\pdfliteral{1 0 0 rg}form text}\pdfxform0
+\message{XFORMNAME \pdfxformname\pdflastxform}
+\pdfrefxform\pdflastxform\par
+\vbox{\pdfstartthread num 1\relax First box of the thread. \x Hello\par more text}
+\vbox{Second box continues the thread.\par\pdfendthread}
+\vbox{\hbox{\pdfthread attr {/I << /Title (Named) >>} name {foo}AB}}
+\leavevmode\pdfstartlink thread num 9 x\pdfendlink \pdfstartlink thread num 1 y\pdfendlink
+\pdfdest name{dd} xyz zoom 2 \pdfdest num 4 fitr width 3pt
+\pdfstartlink attr{/C [1 0 0]} goto name{dd}a\pdfendlink
+\pdfstartlink goto num 4 b\pdfendlink
+\pdfstartlink goto page 2 {/Fit}c\pdfendlink
+\pdfstartlink goto file{x.pdf} name{q} newwindow d\pdfendlink
+\pdfstartlink user{/S /URI /URI (http://x)}e\pdfendlink
+\pdfstartlink thread file{y.pdf} num 2 f\pdfendlink
+\showlists
+\setbox2\vbox{\pdfstartthread width 10pt height 3pt depth 2pt attr{/X 1} name{bar}\pdfthread num 3}\showbox2
+\eject
+page two
+\bye

@@ -247,7 +247,7 @@ impl Engine {
                     self.print_pdf_rule(*width, *height, *depth);
                     self.print_pdf_data(data);
                 }
-                Whatsit::PdfStartLink { width, height, depth, attr, action, user, .. } => {
+                Whatsit::PdfStartLink { width, height, depth, attr, shown, .. } => {
                     self.print_esc("pdfstartlink");
                     self.print_pdf_rule(*width, *height, *depth);
                     if let Some(a) = attr {
@@ -255,16 +255,27 @@ impl Engine {
                         self.print_pdf_data(a);
                     }
                     self.print(" action");
-                    if *user {
-                        self.print(" user");
+                    for (part, mark) in shown.clone() {
+                        if mark {
+                            self.print_pdf_data(&PdfData::Str(part));
+                        } else {
+                            self.print_bytes(&part);
+                        }
                     }
-                    self.print_pdf_data(action);
                 }
                 Whatsit::PdfEndLink => self.print_esc("pdfendlink"),
-                Whatsit::PdfDest { n, kind, zoom, width, height, depth } => {
+                Whatsit::PdfDest { id, kind, zoom, width, height, depth, .. } => {
                     self.print_esc("pdfdest");
-                    self.print(" num");
-                    self.print_int(*n as i64);
+                    match id {
+                        crate::pdfext::DestId::Name(s) => {
+                            self.print(" name");
+                            self.print_pdf_data(&PdfData::Str(s.clone()));
+                        }
+                        crate::pdfext::DestId::Num(k) => {
+                            self.print(" num");
+                            self.print_int(*k as i64);
+                        }
+                    }
                     self.print(match *kind {
                         PDF_DEST_XYZ => " xyz",
                         PDF_DEST_FIT => " fit",
@@ -283,11 +294,23 @@ impl Engine {
                         self.print_pdf_rule(*width, *height, *depth);
                     }
                 }
-                Whatsit::PdfThread { start, width, height, depth, id, .. } => {
+                Whatsit::PdfThread { start, width, height, depth, attr, id } => {
                     self.print_esc(if *start { "pdfstartthread" } else { "pdfthread" });
                     self.print_pdf_rule(*width, *height, *depth);
-                    self.print(" id");
-                    self.print_pdf_data(id);
+                    if let Some(a) = attr {
+                        self.print(" attr");
+                        self.print_pdf_data(a);
+                    }
+                    match id {
+                        crate::pdfext::DestId::Name(n) => {
+                            self.print(" name");
+                            self.print_pdf_data(&PdfData::Str(n.clone()));
+                        }
+                        crate::pdfext::DestId::Num(n) => {
+                            self.print(" num");
+                            self.print_int(*n as i64);
+                        }
+                    }
                 }
                 Whatsit::PdfEndThread => self.print_esc("pdfendthread"),
                 Whatsit::PdfSavePos => self.print_esc("pdfsavepos"),

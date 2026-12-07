@@ -538,7 +538,7 @@ impl Engine {
                 if s.is_some() {
                     // §400: tidy up the parameter
                     let cur = &self.scan_buf;
-                    let list: TokList = if m == 1 && cur.last().map_or(false, |t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().map_or(false, |t| t.is_left_brace()) {
+                    let list: TokList = if m == 1 && cur.last().is_some_and(|t| t.is_right_brace()) && rbrace_ptr == cur.len() - 1 && cur.first().is_some_and(|t| t.is_left_brace()) {
                         Rc::from(&cur[1..cur.len() - 1])
                     } else {
                         Rc::from(&cur[..])
@@ -567,7 +567,7 @@ impl Engine {
             self.end_token_list();
         }
         let ps = self.param_stack.len();
-        self.param_stack.extend(pstack.drain(..));
+        self.param_stack.append(&mut pstack);
         self.pstack_pool.push(pstack);
         let _ = n;
         let body_start = mac.body;
@@ -601,7 +601,7 @@ impl Engine {
                         Meaning::Macro(m) => CALL + (m.long as u8) + 2 * (m.outer as u8),
                         Meaning::Undefined => UNDEFINED_CS,
                     };
-                    if cmd >= OUTER_CALL || (cmd <= CAR_RET && cmd >= TAB_MARK) || (t == par_token && !long) {
+                    if cmd >= OUTER_CALL || (TAB_MARK..=CAR_RET).contains(&cmd) || (t == par_token && !long) {
                         break;
                     }
                 }

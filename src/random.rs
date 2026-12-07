@@ -39,7 +39,7 @@ pub fn make_frac(mut p: i32, mut q: i32) -> i32 {
     let mut f: i32 = 1;
     loop {
         let be_careful = p - q;
-        p = be_careful + p;
+        p += be_careful;
         if p >= 0 {
             f = f + f + 1;
         } else {
@@ -151,9 +151,7 @@ fn ab_vs_cd(mut a: i32, mut b: i32, mut c: i32, mut d: i32) -> i32 {
         if d == 0 {
             return if a == 0 { 0 } else { -1 };
         }
-        let q = a;
-        a = c;
-        c = q;
+        std::mem::swap(&mut a, &mut c);
         let q = -b;
         b = -d;
         d = q;

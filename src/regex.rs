@@ -190,7 +190,7 @@ impl Regex {
             let mut best: Option<(usize, Caps)> = None;
             self.budget.set(200_000);
             self.m(&self.node, s, start, &mut caps, &mut |end, caps| {
-                if best.as_ref().map_or(true, |(e, _)| end > *e) {
+                if best.as_ref().is_none_or(|(e, _)| end > *e) {
                     best = Some((end, caps.clone()));
                 }
                 // Out of steps: settle for the longest match found so far.
@@ -261,7 +261,7 @@ impl Regex {
     #[allow(clippy::too_many_arguments)]
     fn rep(&self, inner: &Node, lo: usize, hi: Option<usize>, count: usize, s: &[u8], i: usize, caps: &mut Caps, k: &mut dyn FnMut(usize, &mut Caps) -> bool) -> bool {
         // Greedy: one more repetition first (never an empty one), then stop.
-        if hi.map_or(true, |h| count < h) && self.m(inner, s, i, caps, &mut |e, caps| e > i && self.rep(inner, lo, hi, count + 1, s, e, caps, k)) {
+        if hi.is_none_or(|h| count < h) && self.m(inner, s, i, caps, &mut |e, caps| e > i && self.rep(inner, lo, hi, count + 1, s, e, caps, k)) {
             return true;
         }
         count >= lo && k(i, caps)

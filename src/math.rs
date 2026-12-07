@@ -319,6 +319,7 @@ impl Engine {
             shrink: if g.shrink_order == NORMAL { mu_mult(g.shrink) } else { g.shrink },
             stretch_order: g.stretch_order,
             shrink_order: g.shrink_order,
+            own_spec: true,
         }
     }
 
@@ -439,11 +440,10 @@ impl Engine {
                     if *subtype == MU_GLUE {
                         *g = self.math_glue(g, m.mu);
                         *subtype = NORMAL;
-                    } else if m.size != TEXT_SIZE && *subtype == COND_MATH_GLUE {
-                        if matches!(list.get(q + 1), Some(Node::Glue { .. } | Node::Kern { .. })) {
+                    } else if m.size != TEXT_SIZE && *subtype == COND_MATH_GLUE
+                        && matches!(list.get(q + 1), Some(Node::Glue { .. } | Node::Kern { .. })) {
                             list.remove(q + 1);
                         }
-                    }
                     q += 1;
                     continue;
                 }

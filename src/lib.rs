@@ -6,6 +6,7 @@
 
 pub mod pk;
 pub mod t1subset;
+pub mod tounicode;
 pub mod align;
 pub mod arith;
 pub mod cmd;

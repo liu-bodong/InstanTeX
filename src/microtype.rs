@@ -209,7 +209,7 @@ impl Engine {
                 return self.pdf_error("font expansion", "font has been expanded with different shrink limit");
             }
             if ex.auto != auto_expand {
-                return self.pdf_error("font expansion", "font has been expanded with different auto expansion value");
+                self.pdf_error("font expansion", "font has been expanded with different auto expansion value")
             }
         } else {
             if self.fonts_shipped.contains(&(f as u16)) && self.fonts[f].vf.is_none() {

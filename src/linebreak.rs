@@ -1531,6 +1531,8 @@ struct Recon {
 
 impl Recon {
     /// TeX's `reconstitute` (§905). Returns the cut-prefix end `m` and its translation.
+    // tex.web clears `ligature_present` in `wrap_lig` even where it is set again.
+    #[allow(unused_assignments)]
     fn reconstitute(&mut self, f: &Font, mut j: usize, n: usize, mut bchar: u16, mut hchar: u16) -> (usize, Vec<Node>) {
         let hf = self.hf as u16;
         self.hyphen_passed = 0;

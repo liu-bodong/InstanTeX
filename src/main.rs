@@ -265,6 +265,8 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
         eprintln!("start {:?}", t0.elapsed());
     }
     e.file_line_error = o.file_line_error;
+    // What web2c's warnings call the program (`kpse_invocation_name`).
+    e.invocation_name = if matches!(fmt.as_deref(), Some("pdflatex" | "latex")) { "pdflatex" } else { "pdftex" };
     if o.synctex {
         e.synctex = Some(Default::default());
     }
@@ -316,13 +318,29 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             pages_attr,
             link_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_LINK_MARGIN],
             dest_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_DEST_MARGIN],
+            thread_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_THREAD_MARGIN],
+            gen_tounicode: e.eq.int[instantex::eqtb::int::PDF_GEN_TOUNICODE] > 0,
             compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
             pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
             pk_mode,
+            invocation_name: e.invocation_name,
         };
-        let (data, warnings) = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        let instantex::pdf::PdfResult { data, files, warnings } = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        // pdfTeX lists the font files it embedded; TeX and DVI mode do not.
+        let listed = if e.etex && e.eq.int[instantex::eqtb::int::PDF_OUTPUT] > 0 { files } else { Vec::new() };
+        for f in listed {
+            e.print_char(b'<');
+            e.print(&f);
+            e.print_char(b'>');
+        }
         // In the log, so editors can tell that the PDF does not look as it should.
         for warning in warnings {
+            if warning.starts_with("pdfTeX warning") {
+                e.print_nl(&warning);
+                e.print_ln();
+                e.print_ln();
+                continue;
+            }
             e.print_nl(&format!("InstanTeX warning: {warning}."));
         }
         pdf_bytes = data.len();
@@ -471,10 +489,7 @@ fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: O
         start = nl;
         line += 1;
     };
-    let secs = std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let secs = instantex::engine::tex_clock_secs();
     let mut key = Vec::new();
     for part in [
         instantex::fmt::build_id().into_bytes(),

@@ -39,7 +39,7 @@ impl Engine {
                 self.print("pt");
             }
             Slot::Glue(i) => {
-                let mu = i >= eqtb::MU_SKIP_BASE || (i >= glue::THIN_MU_SKIP && i < eqtb::SKIP_BASE);
+                let mu = i >= eqtb::MU_SKIP_BASE || (glue::THIN_MU_SKIP..eqtb::SKIP_BASE).contains(&i);
                 self.print_cmd_chr(if mu { ASSIGN_MU_GLUE } else { ASSIGN_GLUE }, i as u32);
                 self.print_char(b'=');
                 let g = self.eq.glue[i];
@@ -170,7 +170,7 @@ impl Engine {
         match slot {
             Slot::Int(i) => i >= eqtb::COUNT_BASE + 256,
             Slot::Dimen(i) => i >= eqtb::SCALED_BASE + 256,
-            Slot::Glue(i) => (i >= eqtb::SKIP_BASE + 256 && i < eqtb::MU_SKIP_BASE) || i >= eqtb::MU_SKIP_BASE + 256,
+            Slot::Glue(i) => (eqtb::SKIP_BASE + 256..eqtb::MU_SKIP_BASE).contains(&i) || i >= eqtb::MU_SKIP_BASE + 256,
             Slot::Toks(i) => i >= eqtb::TOKS_BASE + 256,
             Slot::Box(i) => i >= 256,
             _ => false,

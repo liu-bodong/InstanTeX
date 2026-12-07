@@ -271,7 +271,7 @@ impl Engine {
             }
         }
         let data = Rc::make_mut(&mut self.hyph.data);
-        let trie = data.patterns.entry(lang).or_insert_with(Trie::new);
+        let trie = data.patterns.entry(lang).or_default();
         for (k, v) in new {
             // TeX reports "Duplicate pattern"; we keep the last one.
             let _ = trie.insert(&k, v);

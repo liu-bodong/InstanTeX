@@ -246,7 +246,7 @@ impl Engine {
                             Meaning::Macro(m) => (CALL + (m.long as u8) + 2 * (m.outer as u8), 0),
                             Meaning::Undefined => (UNDEFINED_CS, 0),
                         };
-                        if cmd < OUTER_CALL && !(cmd <= CAR_RET && cmd >= TAB_MARK && self.align_state == 0) {
+                        if cmd < OUTER_CALL && !((TAB_MARK..=CAR_RET).contains(&cmd) && self.align_state == 0) {
                             *pos += 1;
                             self.cur_cs = p;
                             self.cur_mac_cs = p;

@@ -511,7 +511,7 @@ impl Engine {
         }
         self.arith_error = a;
         if l0 >= GLUE_VAL {
-            self.cur_glue = e;
+            self.cur_glue = Glue { own_spec: true, ..e };
         } else {
             self.cur_val = e.width;
         }
@@ -1151,14 +1151,29 @@ impl Engine {
                         e.print_scaled(e.fonts[f].size);
                         e.print("pt");
                     })
+                } else if c == PDF_FONT_OBJNUM_CODE {
+                    let f = self.code_font(f);
+                    // pdfTeX's `pdf_init_font`, which reads the font map and encoding.
+                    self.font_first_used(f as u16);
+                    self.pdf.font_obj(f).to_string().into_bytes()
                 } else {
-                    // object numbers are assigned when the PDF is written
+                    // The PDF names a font /F<n> after its number.
                     f.to_string().into_bytes()
                 }
             }
-            PDF_PAGE_REF_CODE | PDF_XFORM_NAME_CODE => {
+            PDF_PAGE_REF_CODE => {
                 self.scan_int();
-                b"0".to_vec()
+                if self.cur_val <= 0 {
+                    self.pdf_error("ext1", "invalid page number");
+                }
+                self.pdf.page_obj(self.cur_val).to_string().into_bytes()
+            }
+            PDF_XFORM_NAME_CODE => {
+                self.scan_int();
+                if !matches!(self.pdf.objs.get(&self.cur_val), Some(crate::pdfext::PdfObj::XForm { .. })) {
+                    self.pdf_error("ext1", "cannot find referenced object");
+                }
+                self.pdf.xobj_names.get(&self.cur_val).copied().unwrap_or(0).to_string().into_bytes()
             }
             LEFT_MARGIN_KERN_CODE | RIGHT_MARGIN_KERN_CODE => {
                 self.scan_register_num();
@@ -1261,10 +1276,7 @@ impl Engine {
                 let file = self.scan_keyword("file");
                 let s = self.scan_pdf_ext_string();
                 let data = if file {
-                    match self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok()) {
-                        Some(d) => Some(d),
-                        None => None,
-                    }
+                    self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok())
                 } else {
                     Some(s)
                 };

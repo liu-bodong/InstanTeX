@@ -361,7 +361,7 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
             }
         }
     }
-    if z < 0 || z >= 0o1000000000 {
+    if !(0..0o1000000000).contains(&z) {
         return Err(bad("bad scaled size"));
     }
     let size = z;
@@ -448,11 +448,10 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
             if w[0] == 255 && k == 0 {
                 bchar = w[1] as u16;
             }
-        } else if w[2] >= KERN_FLAG {
-            if 256 * (w[2] as usize - 128) + w[3] as usize >= nk {
+        } else if w[2] >= KERN_FLAG
+            && 256 * (w[2] as usize - 128) + w[3] as usize >= nk {
                 return Err(bad("bad kern index"));
             }
-        }
         if k == nl - 1 && w[0] == 255 {
             bch_label = 256 * w[2] as usize + w[3] as usize;
         }

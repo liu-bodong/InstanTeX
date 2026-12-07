@@ -102,7 +102,7 @@ impl Index {
         let n = get(&mut p)?;
         let entries = &data[e];
         let names = &data[n];
-        if entries.len() % 12 != 0 {
+        if !entries.len().is_multiple_of(12) {
             return None;
         }
         let dirs: Vec<PathBuf> = data[d].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned())).collect();
@@ -364,7 +364,7 @@ fn discover_roots() -> Vec<PathBuf> {
     // Ask kpathsea where the trees are, once.
     if let Ok(out) = Command::new("kpsewhich").arg("-var-value=TEXMFDBS").output() {
         let s = String::from_utf8_lossy(&out.stdout);
-        for part in s.trim().split(|c| c == ':' || c == ';') {
+        for part in s.trim().split([':', ';']) {
             let part = part.trim_start_matches('!').trim_start_matches('!');
             let part = part.trim_matches(|c| c == '{' || c == '}');
             for p in part.split(',') {
