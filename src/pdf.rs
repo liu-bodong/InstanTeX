@@ -2130,7 +2130,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             Some(crate::pdfext::PdfObj::Raw { stream, attr, file, data }) => {
                 let content = if *file {
                     let name = String::from_utf8_lossy(data).into_owned();
-                    finder.find(&name, "", "").and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
+                    finder.find(&name, "", "tex/").and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
                 } else {
                     data.clone()
                 };
