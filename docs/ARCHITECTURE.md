@@ -18,11 +18,14 @@ unchanged) that is fast enough to recompile on every keystroke.
    - All engine state lives in one `Engine` value. Shared data (macro bodies,
      token lists, fonts) is reference counted, so a snapshot of the engine is
      cheap to take.
-   - The engine will take snapshots at page boundaries, keyed by the input
-     position. After an edit, it resumes from the last snapshot before the
-     edited line and stops as soon as the output converges with the previous
-     run (same state at a page boundary), the approach TeXpresso uses on top
-     of a patched XeTeX, but built into the engine.
+   - `--serve` takes snapshots after each page and every 20 ms between
+     pages (the engine pauses at the top of `main_control`, where nothing
+     of the run is on the Rust stack). A snapshot records how far each file
+     had been read; after an edit, the run resumes from the last snapshot
+     whose files are unchanged up to there, and writes a preview PDF as soon
+     as the pages with the edited line are out. Still to do: stopping as
+     soon as the output converges with the previous run (same state at a
+     page boundary), the approach TeXpresso uses on top of a patched XeTeX.
    - The format (the state after loading `plain.tex` or `latex.ltx`) is itself
      a snapshot, kept in memory by a long-running process.
 3. **A library first.** The `instantex` crate exposes the engine as a library;
@@ -91,8 +94,8 @@ and file lookup through the TeX Live `ls-R` databases (`src/files.rs`).
    `\ifcsname`, 32768 registers, `\pdfstrcmp`, `\pdfliteral`, and so on.
    Then load `latex.ltx` and run the common packages (amsmath, graphicx,
    hyperref, geometry, …), checked against pdfLaTeX.
-4. **Incremental recompilation**: page-boundary snapshots, convergence
-   detection, a long-running server process with a page stream and source
-   map for MyLeaf.
+4. **Incremental recompilation**: page-boundary snapshots and a
+   long-running server process with previews for MyLeaf (`--serve`, done);
+   convergence detection.
 5. **Modern fonts**: OpenType/TrueType through a Unicode input path
    (XeTeX-style), with font subsetting.

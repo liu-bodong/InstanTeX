@@ -1054,7 +1054,7 @@ impl Engine {
                 st.sheet(self.total_pages as usize + 1, &p, hoff, voff, &self.fonts);
                 self.synctex = Some(st);
             }
-            self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
+            self.shipped.push(std::rc::Rc::new(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page }));
             self.total_pages += 1;
         }
         if self.eq.int[int::TRACING_OUTPUT] <= 0 {

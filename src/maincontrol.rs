@@ -48,6 +48,19 @@ impl Engine {
                 if self.checkpoint.is_some() {
                     self.maybe_checkpoint();
                 }
+                if let (Some(every), None) = (self.pausing, &self.checkpoint) {
+                    // Nothing of the run is on the Rust stack here: the engine
+                    // can be copied, and `main_control` resumed later.
+                    self.pause_ticks = self.pause_ticks.wrapping_add(1);
+                    let due = self.shipped.len() > self.paused_pages || self.pause_ticks.is_multiple_of(256) && self.paused_at.elapsed() >= every;
+                    if due && !self.output_active {
+                        self.paused_pages = self.shipped.len();
+                        self.paused_at = std::time::Instant::now();
+                        self.paused = true;
+                        self.resumed = true;
+                        return;
+                    }
+                }
                 self.get_x_token();
                 if self.stop_requested {
                     return;

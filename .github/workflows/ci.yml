@@ -41,3 +41,5 @@ jobs:
         run: sh tests/latex/format.sh
       - name: LaTeX documents
         run: sh tests/latex/doc.sh
+      - name: Serve mode
+        run: sh tests/latex/serve.sh
