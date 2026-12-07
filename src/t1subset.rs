@@ -70,7 +70,7 @@ fn encrypt(data: &[u8], mut r: u16) -> Vec<u8> {
 }
 
 /// Glyph names of the built-in encoding, from the font's clear-text part.
-fn builtin_encoding(clear: &[u8]) -> Vec<Option<Vec<u8>>> {
+pub fn builtin_encoding(clear: &[u8]) -> Vec<Option<Vec<u8>>> {
     let mut enc: Vec<Option<Vec<u8>>> = vec![None; 256];
     let Some(k) = find(clear, b"/Encoding") else { return enc };
     let rest = &clear[k + 9..];
@@ -84,7 +84,7 @@ fn builtin_encoding(clear: &[u8]) -> Vec<Option<Vec<u8>>> {
         return enc;
     }
     let end = find(rest, b"readonly def").or_else(|| find(rest, b" def")).unwrap_or(rest.len());
-    let toks: Vec<&[u8]> = rest[..end].split(|b| b.is_ascii_whitespace()).filter(|t| !t.is_empty()).collect();
+    let toks = ps_tokens(&rest[..end]);
     let mut i = 0;
     while i + 3 < toks.len() {
         if toks[i] == b"dup" && toks[i + 3] == b"put" {
@@ -99,6 +99,34 @@ fn builtin_encoding(clear: &[u8]) -> Vec<Option<Vec<u8>>> {
         }
     }
     enc
+}
+
+/// PostScript tokens: a name starts at `/` even without a space before it
+/// (`dup 0/grave put`, as some fonts write their encodings).
+fn ps_tokens(d: &[u8]) -> Vec<&[u8]> {
+    let mut toks = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, &b) in d.iter().enumerate() {
+        let delim = b"/[]{}()<>".contains(&b);
+        if b.is_ascii_whitespace() || delim {
+            if let Some(s) = start.take() {
+                toks.push(&d[s..i]);
+            }
+        }
+        if delim {
+            if b == b'/' {
+                start = Some(i);
+            } else {
+                toks.push(&d[i..i + 1]);
+            }
+        } else if !b.is_ascii_whitespace() && start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        toks.push(&d[s..]);
+    }
+    toks
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -545,6 +573,16 @@ mod tests {
 
         // Something that is not a Type 1 font is left to be embedded whole.
         assert!(subset(b"not a font", 3, 3, &used, "ABCDEF", None).is_none());
+    }
+
+    #[test]
+    fn builtin_encoding_reads_names_without_spaces() {
+        let clear = b"/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 0/grave put\ndup 65 /A put\ndup 66/B put\nreadonly def\n";
+        let enc = builtin_encoding(clear);
+        assert_eq!(enc[0].as_deref(), Some(&b"grave"[..]));
+        assert_eq!(enc[65].as_deref(), Some(&b"A"[..]));
+        assert_eq!(enc[66].as_deref(), Some(&b"B"[..]));
+        assert!(enc[1].is_none());
     }
 
     #[test]

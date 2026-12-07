@@ -125,6 +125,8 @@ pub struct PdfState {
     /// pdfTeX counts forms and images separately, from 1.
     pub xobj_names: HashMap<i32, i32>,
     pub xform_count: i32,
+    /// Fonts given \pdfnobuiltintounicode: no ToUnicode CMap from their built-in encoding.
+    pub nobuiltin_tounicode: std::collections::HashSet<usize>,
     pub ximage_count: i32,
     /// Forms whose whatsits have been resolved, and forms referenced on the
     /// page being shipped that are still to be resolved (pdfTeX's
@@ -173,6 +175,7 @@ impl Default for PdfState {
             font_objs: HashMap::new(),
             xobj_names: HashMap::new(),
             xform_count: 0,
+            nobuiltin_tounicode: Default::default(),
             ximage_count: 0,
             forms_shipped: Default::default(),
             forms_pending: Vec::new(),
@@ -920,7 +923,19 @@ impl Engine {
             PDF_GLYPH_TO_UNICODE_CODE => {
                 let a = self.pdf_text();
                 let b = self.pdf_text();
-                self.pdf.glyph_to_unicode.insert(a, b);
+                match crate::tounicode::def_value(&a, &b) {
+                    Ok(v) => {
+                        self.pdf.glyph_to_unicode.insert(a, v);
+                    }
+                    Err(m) => {
+                        // pdfTeX's `pdftex_warn`, with no file open.
+                        self.print_ln();
+                        self.print_ln();
+                        self.print("pdfTeX warning: pdflatex: ");
+                        self.print(&m);
+                        self.print_ln();
+                    }
+                }
             }
             PDF_NOBUILTIN_TOUNICODE_CODE => {
                 if !self.check_pdfoutput("\\pdfnobuiltintounicode", true) {
@@ -930,6 +945,7 @@ impl Engine {
                 if self.cur_val == 0 {
                     self.pdf_error("font", "invalid font identifier");
                 }
+                self.pdf.nobuiltin_tounicode.insert(self.cur_val as usize);
             }
             PDF_INTERWORD_SPACE_ON_CODE | PDF_INTERWORD_SPACE_OFF_CODE | PDF_FAKE_SPACE_CODE | PDF_RUNNING_LINK_OFF_CODE | PDF_RUNNING_LINK_ON_CODE => {
                 let name = match c {

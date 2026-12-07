@@ -41,6 +41,8 @@ pub(crate) struct Format {
     prim_copies: Vec<(Vec<u8>, u32)>,
     par_cs: u32,
     write_cs: u32,
+    /// \pdfglyphtounicode's table, which pdfTeX dumps (`dumptounicode`).
+    glyph_to_unicode: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Identifies this build, so that a stale format is rebuilt rather than misread.
@@ -289,6 +291,11 @@ impl Engine {
             prim_copies: self.prim_copies.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             par_cs: self.par_cs,
             write_cs: self.write_cs,
+            glyph_to_unicode: {
+                let mut t: Vec<_> = self.pdf.glyph_to_unicode.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                t.sort();
+                t
+            },
         }
     }
 
@@ -333,6 +340,7 @@ impl Engine {
         self.prim_copies = fmt.prim_copies.into_iter().collect();
         self.par_cs = fmt.par_cs;
         self.write_cs = fmt.write_cs;
+        self.pdf.glyph_to_unicode = fmt.glyph_to_unicode.into_iter().collect();
         self.format_ident = fmt.format_ident;
         self.interaction = match fmt.interaction {
             0 => Interaction::Batch,

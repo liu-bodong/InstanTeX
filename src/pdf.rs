@@ -248,13 +248,24 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
         }
     }
     let mut t1 = read_pfb(&std::fs::read(path).ok()?)?;
+    // pdfTeX names a slanted or extended font `<name>-Slant_<1000 slant>-Extend_<1000 extend>` (writet1.c).
+    let mut suffix = String::new();
     if slant != 0.0 || extend != 1.0 {
         transform_font_matrix(&mut t1, slant, extend);
+        let milli = |x: f64| (x * 1000.0).round() as i32;
+        if milli(slant) != 0 {
+            suffix.push_str(&format!("-Slant_{}", milli(slant)));
+        }
+        if milli(extend) != 0 && milli(extend) != 1000 {
+            suffix.push_str(&format!("-Extend_{}", milli(extend)));
+        }
+        rename_font(&mut t1, &suffix);
     }
+    let ps = format!("{ps}{suffix}");
     let tag = crate::t1subset::subset_tag(&format!("{ps}{variant}"), chars);
     let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
         Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
-        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.to_string()),
+        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.clone()),
     };
     let dict = format!("/Length1 {l1} /Length2 {l2} /Length3 {l3}");
     // Compressed hard: the result is cached.
@@ -272,6 +283,19 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
         }
     }
     Some((dict, data, t1.bbox, name))
+}
+
+/// Appends `suffix` to the name after /FontName in a Type 1 font's clear text.
+fn rename_font(t1: &mut Type1, suffix: &str) {
+    let clear = &t1.data[..t1.l1];
+    let Some(k) = clear.windows(9).position(|w| w == b"/FontName") else { return };
+    let Some(a) = clear[k + 9..].iter().position(|&c| c == b'/').map(|i| k + 9 + i + 1) else { return };
+    let b = a + clear[a..].iter().position(|c| c.is_ascii_whitespace() || b"/[]{}()<>".contains(c)).unwrap_or(0);
+    let mut data = t1.data[..b].to_vec();
+    data.extend_from_slice(suffix.as_bytes());
+    data.extend_from_slice(&t1.data[b..]);
+    t1.l1 += suffix.len();
+    t1.data = data;
 }
 
 /// Applies `SlantFont` and `ExtendFont` to a Type 1 font's /FontMatrix, as
@@ -1296,6 +1320,8 @@ pub struct DocInfo<'a> {
     pub link_margin: Scaled,
     pub dest_margin: Scaled,
     pub thread_margin: Scaled,
+    /// `\pdfgentounicode` at the end of the run: write ToUnicode CMaps.
+    pub gen_tounicode: bool,
     pub compress: bool,
     /// `\pdfpkresolution` and `\pdfpkmode`, for METAFONT fonts.
     pub pk_resolution: i32,
@@ -1494,6 +1520,12 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     }
     let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
     let mut enc_objs: HashMap<(String, CharSet), usize> = HashMap::new();
+    let mut tounicode_objs: HashMap<(String, Option<String>), usize> = HashMap::new();
+    let mut builtin_names: HashMap<String, Option<Vec<Option<Vec<u8>>>>> = HashMap::new();
+    let gen_tounicode = doc.gen_tounicode && !st.glyph_to_unicode.is_empty();
+    if doc.gen_tounicode && st.glyph_to_unicode.is_empty() {
+        warnings.push("pdfTeX warning: pdflatex: no GlyphToUnicode entry has been inserted yet!".to_string());
+    }
     let mut font_res = String::from("/Font << ");
     for (f, font) in fonts.iter().enumerate() {
         if used[f].is_empty() {
@@ -1582,6 +1614,34 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 id
             });
             let _ = write!(desc_ref, " /Encoding {id} 0 R");
+        }
+        // pdfTeX's ToUnicode CMap (writefont.c), for an embedded Type 1 font:
+        // from its encoding file, or else from the font's built-in encoding.
+        if gen_tounicode && !desc_ref.is_empty() {
+            let pfb = entry.and_then(|e| e.pfb.clone()).unwrap_or_default();
+            let names = match enc {
+                Some((enc_name, glyphs)) => Some((glyphs.clone(), Some(enc_name.clone()))),
+                None if !st.nobuiltin_tounicode.contains(&f) => builtin_names
+                    .entry(pfb.clone())
+                    .or_insert_with(|| {
+                        let path = finder.find(&pfb, "", "fonts/type1")?;
+                        let t1 = read_pfb(&std::fs::read(path).ok()?)?;
+                        Some(crate::t1subset::builtin_encoding(&t1.data[..t1.l1]))
+                    })
+                    .clone()
+                    .map(|n| (n, None)),
+                None => None,
+            };
+            if let Some((names, enc_name)) = names {
+                let key = (name.clone(), enc_name.clone());
+                let id = *tounicode_objs.entry(key).or_insert_with(|| {
+                    let c = crate::tounicode::cmap(&names, &name, enc_name.as_deref(), &st.glyph_to_unicode);
+                    let id = w.alloc();
+                    w.stream(id, "", c.as_bytes(), compress);
+                    id
+                });
+                let _ = write!(desc_ref, " /ToUnicode {id} 0 R");
+            }
         }
         w.obj(
             font_ids[f],

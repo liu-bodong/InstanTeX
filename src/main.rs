@@ -317,6 +317,7 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             link_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_LINK_MARGIN],
             dest_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_DEST_MARGIN],
             thread_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_THREAD_MARGIN],
+            gen_tounicode: e.eq.int[instantex::eqtb::int::PDF_GEN_TOUNICODE] > 0,
             compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
             pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
             pk_mode,
