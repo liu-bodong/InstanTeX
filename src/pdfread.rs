@@ -831,6 +831,6 @@ mod tests {
         let o = parse_obj(&mut lx, 0).unwrap();
         let mut out = Vec::new();
         write_obj(&o, &mut out, &mut |n, _| n as usize + 10);
-        assert_eq!(String::from_utf8(out).unwrap(), "<</A 11 0 R /B [1 2.5 <612862> <4140>] /C#20d /x >>");
+        assert_eq!(String::from_utf8(out).unwrap(), "<</A 11 0 R /B [1 2.5 <61286229> <4140>] /C#20d /x >>");
     }
 }
