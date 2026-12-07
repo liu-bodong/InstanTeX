@@ -1806,8 +1806,8 @@ pub struct PdfResult {
     /// A warning for each font that could not be embedded, so that the log says
     /// the PDF does not look as it should, and pdfTeX's warnings from the end of the run.
     pub warnings: Vec<String>,
-    /// A hash of each page's appearance (its content stream, size, fonts and
-    /// images), so a viewer can redraw only the pages that changed.
+    /// `ShippedPage::appearance` of each page, so a viewer can redraw only
+    /// the pages that changed.
     pub page_hashes: Vec<u64>,
 }
 
@@ -1858,12 +1858,7 @@ pub fn write_pdf(pages: &[Rc<ShippedPage>], fonts: &[Font], finder: &FileFinder,
             width_font.entry(k).or_insert(f);
         }
         let (pw, ph) = page_size(pg);
-        page_hashes.push({
-            use std::hash::{Hash, Hasher};
-            let mut h = crate::fxhash::FxHasher::default();
-            (&data, pw, ph, &r.font_list, &r.xobjects).hash(&mut h);
-            h.finish()
-        });
+        page_hashes.push(pg.appearance());
         let cid = w.alloc();
         w.raw_stream(cid, "", &data, compress);
         let pid = match &pg.pdf {
