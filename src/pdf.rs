@@ -221,7 +221,7 @@ impl FontMap {
         if rest.len() % 12 != 0 {
             return None;
         }
-        let index = rest.chunks_exact(12).map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u32::from_le_bytes(c[8..].try_into().unwrap()))).collect();
+        let index = rest.as_chunks::<12>().0.iter().map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u32::from_le_bytes(c[8..].try_into().unwrap()))).collect();
         Some(FontMap { path, text: None, index })
     }
 
@@ -382,7 +382,22 @@ struct Type1 {
 /// the font name to use, `ps` with the subset tag.
 /// `enc` is the font map's encoding (its name and glyphs), `slant` and
 /// `extend` its `SlantFont` and `ExtendFont`, applied to the /FontMatrix.
-fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<(String, Vec<u8>, [i32; 4], String)> {
+/// A Type 1 font program ready to embed.
+#[derive(Clone)]
+struct FontProgram {
+    /// Stream dictionary entries and (compressed) data.
+    dict: String,
+    data: Vec<u8>,
+    bbox: [i32; 4],
+    /// The font name to use, with the subset tag.
+    name: String,
+    /// The font descriptor values the font gives (`t1subset::font_keys`).
+    keys: [Option<i32>; 6],
+    /// The /CharSet string, empty when the font is not subset.
+    charset: String,
+}
+
+fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<FontProgram> {
     let stamp = crate::snapshot::file_stamp(path)?;
     let variant = format!("{} {slant} {extend}", enc.map_or("", |e| e.0.as_str()));
     let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n{variant}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
@@ -398,10 +413,12 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             if let Some(rest) = d.strip_prefix(key.as_bytes()) {
                 if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
                     let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
-                    let mut parts = head.splitn(6, ' ');
+                    let mut parts = head.splitn(13, ' ');
                     let bbox = [(); 4].map(|_| parts.next().and_then(|x| x.parse().ok()).unwrap_or(0));
-                    if let (Some(name), Some(dict)) = (parts.next(), parts.next()) {
-                        return Some((dict.to_string(), rest[nl + 1..].to_vec(), bbox, name.to_string()));
+                    let keys = [(); 6].map(|_| parts.next().and_then(|x| x.parse().ok()));
+                    if let (Some(name), Some(charset), Some(dict)) = (parts.next(), parts.next(), parts.next()) {
+                        let charset = charset.strip_prefix('-').unwrap_or(charset).to_string();
+                        return Some(FontProgram { dict: dict.to_string(), data: rest[nl + 1..].to_vec(), bbox, name: name.to_string(), keys, charset });
                     }
                 }
             }
@@ -423,16 +440,27 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
     }
     let ps = format!("{ps}{suffix}");
     let tag = crate::t1subset::subset_tag(&format!("{ps}{variant}"), chars);
-    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
-        Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
-        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.clone()),
+    let mut keys = crate::t1subset::font_keys(&t1.data, t1.l1);
+    if slant != 0.0 {
+        // writet1.c's `t1_modify_italic`
+        let a = keys[3].unwrap_or(0) as f32 - ((slant * 1000.0).round() as f32 * 1E-3).atan() * (180.0 / std::f32::consts::PI);
+        keys[3] = Some(a.round() as i32);
+    }
+    let (prog, l1, l2, l3, name, charset) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
+        Some(sub) => {
+            let charset: String = sub.charset.iter().map(|n| format!("/{}", String::from_utf8_lossy(n))).collect();
+            (sub.data, sub.l1, sub.l2, sub.l3, format!("{tag}+{ps}"), charset)
+        }
+        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.clone(), String::new()),
     };
     let dict = format!("/Length1 {l1} /Length2 {l2} /Length3 {l3}");
     // Compressed hard: the result is cached.
     let data = if compress { deflate(&mut flate2::Compress::new(flate2::Compression::best(), true), &prog) } else { prog };
     if let Some(c) = &cache {
         let mut out = key.into_bytes();
-        out.extend_from_slice(format!("{} {} {} {} {name} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3]).as_bytes());
+        let k: Vec<String> = keys.iter().map(|k| k.map_or("-".into(), |v| v.to_string())).collect();
+        let cs = if charset.is_empty() { "-" } else { &charset };
+        out.extend_from_slice(format!("{} {} {} {} {} {name} {cs} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3], k.join(" ")).as_bytes());
         out.extend_from_slice(&data);
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -442,7 +470,7 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             let _ = std::fs::rename(&tmp, c);
         }
     }
-    Some((dict, data, t1.bbox, name))
+    Some(FontProgram { dict, data, bbox: t1.bbox, name, keys, charset })
 }
 
 /// Appends `suffix` to the name after /FontName in a Type 1 font's clear text.
@@ -1131,19 +1159,50 @@ impl<'a> Out<'a> {
     fn place_xobject(&mut self, name: &str, n: i32, h: Scaled, v: Scaled, sx: Option<(Scaled, Scaled)>) {
         self.end_text();
         self.c.push_str("q\n");
-        match sx {
-            // Images are unit squares (a PDF page included as an image is mapped to one).
-            Some((w, ht)) => {
-                print_real(&mut self.c, crate::microtype::ext_xn_over_d(w, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+        let x = self.hoff + h - self.origin_h;
+        let y = self.origin_v - (self.voff + v);
+        let pdf_page = match self.objs.get(&n) {
+            Some(crate::pdfext::PdfObj::XImage(im)) => match im.data {
+                crate::image::ImageData::Pdf { rotate, .. } => Some((im.bbox, rotate)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let xn = crate::microtype::ext_xn_over_d;
+        match (sx, pdf_page) {
+            // A PDF page is a form in its own units: scaled by the ratio of
+            // sizes and moved by its box's origin.
+            (Some((w, ht)), Some((bb, rotate))) => {
+                let (mut iw, mut ih) = (bb[2] - bb[0], bb[3] - bb[1]);
+                if rotate == 90 || rotate == 270 {
+                    std::mem::swap(&mut iw, &mut ih);
+                }
+                let (iw, ih) = (iw.max(1), ih.max(1));
+                print_real(&mut self.c, xn(w, 1_000_000, iw) as i64, 6);
                 self.c.push_str(" 0 0 ");
-                print_real(&mut self.c, crate::microtype::ext_xn_over_d(ht, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                print_real(&mut self.c, xn(ht, 1_000_000, ih) as i64, 6);
                 self.c.push(' ');
+                self.print_bp(x - xn(w, bb[0], iw));
+                self.c.push(' ');
+                self.print_bp(y - xn(ht, bb[1], ih));
             }
-            None => self.c.push_str("1 0 0 1 "),
+            // Bitmaps are unit squares.
+            (Some((w, ht)), None) => {
+                print_real(&mut self.c, xn(w, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                self.c.push_str(" 0 0 ");
+                print_real(&mut self.c, xn(ht, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                self.c.push(' ');
+                self.print_bp(x);
+                self.c.push(' ');
+                self.print_bp(y);
+            }
+            (None, _) => {
+                self.c.push_str("1 0 0 1 ");
+                self.print_bp(x);
+                self.c.push(' ');
+                self.print_bp(y);
+            }
         }
-        self.print_bp(self.hoff + h - self.origin_h);
-        self.c.push(' ');
-        self.print_bp(self.origin_v - (self.voff + v));
         let k = self.names.get(&n).copied().unwrap_or(n);
         let _ = write!(self.c, " cm\n/{name}{k} Do\nQ\n");
         if !self.xobjects.contains(&n) {
@@ -1869,7 +1928,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             file_chars.entry(variant(e)).or_default().union(&used[f]);
         }
     }
-    let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
+    let mut file_cache: HashMap<String, (usize, FontProgram)> = HashMap::new();
     let mut enc_objs: HashMap<(String, CharSet), usize> = HashMap::new();
     let mut tounicode_objs: HashMap<(String, Option<String>), usize> = HashMap::new();
     let mut builtin_names: HashMap<String, Option<Vec<Option<Vec<u8>>>>> = HashMap::new();
@@ -1920,26 +1979,36 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
                 let chars = file_chars.get(&key).copied().unwrap_or_default();
                 match font_program(&path, compress, &chars, &ps, enc, e.slant, e.extend) {
-                    Some((dict, data, bbox, tagged)) => {
+                    Some(fp) => {
                         files.push((name.clone(), path.display().to_string()));
                         let id = w.alloc();
-                        w.raw_stream(id, &dict, &data, compress);
-                        file_cache.insert(key.clone(), (id, bbox, tagged.clone()));
-                        Some((id, bbox, tagged))
+                        w.raw_stream(id, &fp.dict, &fp.data, compress);
+                        file_cache.insert(key.clone(), (id, fp.clone()));
+                        Some((id, fp))
                     }
                     None => None,
                 }
             } else {
                 None
             };
-            if let Some((ff, bb, tagged)) = cached {
-                ps = tagged;
+            if let Some((ff, fp)) = cached {
+                ps = fp.name.clone();
+                // writefont.c's `preset_fontmetrics` from the TFM, then the
+                // values the font file gives.
+                let fs = divide_scaled_out(wf.size, ONE_HUNDRED_BP, 6).1;
+                let th = |x: Scaled| divide_scaled_out(x, fs, 3).0;
+                let ch = |c: u8, d: bool| if wf.char_exists(c as u16) { if d { wf.char_depth(c as u16) } else { wf.char_height(c as u16) } } else { 0 };
+                let italic = -((wf.param(1) as f64 / 65536.0).atan() * (180.0 / std::f64::consts::PI));
+                let preset = [th(ch(b'h', false)), th(ch(b'H', false)), (-th(ch(b'y', true))).min(0), th(italic as Scaled), th(if wf.char_exists(b'.' as u16) { wf.char_width(b'.' as u16) / 3 } else { 0 }), th(wf.param(5))];
+                let v: Vec<i32> = (0..6).map(|i| fp.keys[i].unwrap_or(preset[i])).collect();
+                let bb = fp.bbox;
+                let charset = if fp.charset.is_empty() { String::new() } else { format!(" /CharSet ({})", fp.charset) };
                 let did = w.alloc();
                 w.obj(
                     did,
                     &format!(
-                        "<< /Type /FontDescriptor /FontName /{ps} /Flags 4 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile {ff} 0 R >>",
-                        bb[0], bb[1], bb[2], bb[3], bb[3], bb[1], bb[3]
+                        "<< /Type /FontDescriptor /FontName /{ps} /Flags 4 /FontBBox [{} {} {} {}] /Ascent {} /CapHeight {} /Descent {} /ItalicAngle {} /StemV {} /XHeight {}{charset} /FontFile {ff} 0 R >>",
+                        bb[0], bb[1], bb[2], bb[3], v[0], v[1], v[2], v[3], v[4], v[5]
                     ),
                 );
                 desc_ref = format!(" /FontDescriptor {did} 0 R");
@@ -2357,16 +2426,16 @@ fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image, copies: &mut
 }
 
 /// A number for a PDF dictionary: up to 6 decimals, without trailing zeros.
+/// `%.8f` without trailing zeros (pdftoepdf.cc's `stripzeros`).
 fn fnum(x: f64) -> String {
-    let s = format!("{x:.6}");
+    let s = format!("{x:.8}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX does:
-/// its contents, with the resources they use copied over. The form maps the
-/// page's box (rotated as the page says) onto the unit square, so it is
-/// placed like a bitmap image.
+/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX's
+/// `write_epdf` does: its contents, with the resources they use copied over,
+/// in the page's box, with a matrix only for a rotated page.
 #[allow(clippy::too_many_arguments)]
 fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64, attr: &str, copies: &mut PdfCopies) -> Result<(), String> {
     use crate::pdfread::{get, write_dict, write_obj, Obj, PdfFile};
@@ -2388,24 +2457,20 @@ fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: 
             id
         })
     };
-    let [llx, lly, urx, ury] = bbox;
-    let (bw, bh) = ((urx - llx).max(1e-6), (ury - lly).max(1e-6));
+    let [x1, y1, x2, y2] = bbox;
+    let f8 = fnum;
     let m = match rotate {
-        90 => [0.0, -1.0 / bw, 1.0 / bh, 0.0, -lly / bh, urx / bw],
-        180 => [-1.0 / bw, 0.0, 0.0, -1.0 / bh, urx / bw, ury / bh],
-        270 => [0.0, 1.0 / bw, -1.0 / bh, 0.0, ury / bh, -llx / bw],
-        _ => [1.0 / bw, 0.0, 0.0, 1.0 / bh, -llx / bw, -lly / bh],
+        90 => Some([0.0, -1.0, 1.0, 0.0, x1 - y1, y1 + x2]),
+        180 => Some([-1.0, 0.0, 0.0, -1.0, x1 + x2, y1 + y2]),
+        270 => Some([0.0, 1.0, -1.0, 0.0, x1 + y2, y1 - x1]),
+        _ => None,
     };
     let mut dict: Vec<u8> = Vec::new();
-    let _ = write!(
-        dict,
-        "/Type /XObject /Subtype /Form {attr}/FormType 1 /BBox [{} {} {} {}] /Matrix [{}] /Resources ",
-        fnum(llx),
-        fnum(lly),
-        fnum(urx),
-        fnum(ury),
-        m.iter().map(|x| fnum(*x)).collect::<Vec<_>>().join(" ")
-    );
+    let _ = write!(dict, "/Type /XObject /Subtype /Form {attr}/FormType 1 ");
+    if let Some(m) = m {
+        let _ = write!(dict, "/Matrix [{}] ", m.iter().map(|x| f8(*x)).collect::<Vec<_>>().join(" "));
+    }
+    let _ = write!(dict, "/BBox [{} {} {} {}] /Resources ", f8(x1), f8(y1), f8(x2), f8(y2));
     write_obj(&p.resources, &mut dict, &mut |n, g| map(n, g, w, &mut queue));
     if let Some(g) = get(&p.dict, "Group") {
         dict.extend_from_slice(b" /Group ");

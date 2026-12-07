@@ -539,8 +539,9 @@ impl Engine {
     }
 
     /// pdfTeX's `total_pw`: how far the line from active node `r` to `cur_p`
-    /// protrudes into both margins.
-    fn total_pw(&self, lb: &Lb, list: &[Node], r: usize, cur_p: usize) -> Scaled {
+    /// protrudes into both margins, with the characters at the two ends
+    /// (pdfTeX's `last_leftmost_char` and `last_rightmost_char`).
+    fn total_pw(&self, lb: &Lb, list: &[Node], r: usize, cur_p: usize) -> (Scaled, [Option<Node>; 2]) {
         use crate::microtype::{find_protchar_left, find_protchar_right};
         let l = match lb.active_at(r).break_node {
             None => 0,
@@ -558,7 +559,32 @@ impl Engine {
             Some(Node::Disc { replace, .. }) => find_protchar_left(list, (l + 1 + *replace as usize).min(list.len().saturating_sub(1)), true),
             _ => find_protchar_left(list, l, true),
         };
-        self.char_pw(lp, true) + self.char_pw(rp, false)
+        let end = |n: Option<&Node>| n.filter(|n| matches!(n, Node::Char { .. } | Node::Lig { .. })).cloned();
+        (self.char_pw(lp, true) + self.char_pw(rp, false), [end(lp), end(rp)])
+    }
+
+    /// pdfTeX's `Calculate variations of marginal kerns`: how much the
+    /// protrusion at the ends of a line grows when its fonts stretch and
+    /// shrink. pdfTeX measures both ends with `left_pw`, once on the end node
+    /// and once on a copy in the expanded font; for a ligature the first is 0,
+    /// because it reads the ligature's character as if it were a node, so a
+    /// ligature at either end of the line changes the available font stretch
+    /// by its \lpcode.
+    fn margin_kern_var(&mut self, ends: &[Option<Node>; 2]) -> (Scaled, Scaled) {
+        let (mut stretch, mut shrink) = (0, 0);
+        for n in ends.iter().flatten() {
+            let Some((f, c)) = crate::microtype::char_of(n) else { continue };
+            let own = if matches!(n, Node::Lig { .. }) { 0 } else { self.char_pw(Some(n), true) };
+            let k = self.subst_font(f, c, 1000);
+            if k != f {
+                stretch += own - self.char_pw(Some(&Node::Char { font: k as u16, ch: c }), true);
+            }
+            let k = self.subst_font(f, c, -1000);
+            if k != f {
+                shrink += self.char_pw(Some(&Node::Char { font: k as u16, ch: c }), true) - own;
+            }
+        }
+        (stretch, shrink)
     }
 
     fn kern_break(&mut self, lb: &mut Lb, list: &[Node], cur_p: usize, auto_breaking: bool) {
@@ -712,12 +738,15 @@ impl Engine {
             // §851
             let mut artificial_demerits = false;
             let mut shortfall = line_width - cur_active_width[1];
+            let mut ends = [None, None];
             if lb.protrude > 1 {
-                shortfall += self.total_pw(lb, list, r, cur_p);
+                let (pw, e) = self.total_pw(lb, list, r, cur_p);
+                shortfall += pw;
+                ends = e;
             }
             if lb.adjust && shortfall != 0 {
-                // Margin kerns of auto-expanded fonts do not vary with expansion.
-                let (fst, fsh) = (cur_active_width[7], cur_active_width[8]);
+                let (mst, msh) = if lb.protrude > 1 { self.margin_kern_var(&ends) } else { (0, 0) };
+                let (fst, fsh) = (cur_active_width[7] + mst, cur_active_width[8] + msh);
                 if shortfall > 0 && fst > 0 {
                     if fst > shortfall {
                         shortfall = (fst / (lb.ep.max_stretch_ratio / lb.ep.cur_font_step)) / 2;

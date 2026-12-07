@@ -74,9 +74,11 @@ impl Image {
         if max_minor >= 0 && (major > 1 || minor as i32 > max_minor) {
             warn(format!("PDF inclusion: found PDF version <{major}.{minor}>, but at most version <1.{max_minor}> allowed"));
         }
-        // pdfTeX's `bp2int`: big points to scaled points, rounded.
-        let sp = |x: f64| (x * 65781.76).round() as Scaled;
-        let (bw, bh) = (sp(bbox[2]) - sp(bbox[0]), sp(bbox[3]) - sp(bbox[1]));
+        // writeimg.c's `bp2int` of pdftoepdf.cc's single-precision origin and size.
+        let sp = |x: f64| ((x as f32) as f64 * 65781.76).round() as Scaled;
+        let (ox, bw) = if bbox[2] > bbox[0] { (bbox[0], bbox[2] - bbox[0]) } else { (bbox[2], bbox[0] - bbox[2]) };
+        let (oy, bh) = if bbox[3] > bbox[1] { (bbox[1], bbox[3] - bbox[1]) } else { (bbox[3], bbox[1] - bbox[3]) };
+        let (ox, oy, bw, bh) = (sp(ox), sp(oy), sp(bw), sp(bh));
         let (x, y) = if rotate % 180 == 90 { (bh, bw) } else { (bw, bh) };
         let mut im = Image {
             width: w,
@@ -87,7 +89,8 @@ impl Image {
             pages,
             colordepth: 0,
             attr,
-            bbox: [sp(bbox[0]), sp(bbox[1]), sp(bbox[2]), sp(bbox[3])],
+            // \pdfximagebbox: the origin, and the origin plus the size.
+            bbox: [ox, oy, ox + bw, oy + bh],
             name: String::new(),
             data: ImageData::Pdf { data: std::rc::Rc::new(bytes), page: page.max(1), bbox, rotate, group },
         };

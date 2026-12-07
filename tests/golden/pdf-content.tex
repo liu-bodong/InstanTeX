@@ -28,6 +28,18 @@ Expansion stretches and shrinks the glyphs of a font a little, so a paragraph
 set with it shows text matrices with a horizontal scale. This paragraph is long
 enough to need several lines, which helps.
 \par
+% A ligature at either end of a line changes the font shrink pdfTeX allows
+% for by its \lpcode (cal_margin_kern_var reads it as a node).
+\pdfprotrudechars=2 \lpcode\tenrm 92=250 \lpcode\tenrm 34=100 \rpcode\tenrm`,=139
+\tracingparagraphs=1
+{\rightskip=0pt plus 1fil \parindent=0pt
+\hsize=320pt codes for missing data, such as ``x, with\kern0pt\ {\tt NA}, a
+code used in most programming languages to indicate that data is\par
+\hsize=307pt codes for missing data, such as ``x, with\kern0pt\ {\tt NA}, a
+code used in most programming languages to indicate that ''data is\par
+\hsize=200pt aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk llll mmm ``nnn ooo
+ppp ``x yy zz {\tt NAAA} b ``c d e f g ''h i j\par}
+\tracingparagraphs=0 \pdfprotrudechars=0
 \mag=1200
 \shipout\hbox{magnified \vrule width 2pt height 2pt}
 \end
