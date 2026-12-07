@@ -217,6 +217,9 @@ pub struct Engine {
     pub use_err_help: bool,
     /// e-TeX extended mode (with pdfTeX's primitives), as `pdftex -etex`.
     pub etex: bool,
+    /// TeX Live makes its pdfTeX formats with cp227.tcx, which makes tab, line
+    /// feed, vertical tab and codes 128-255 printable; set when a format is loaded.
+    pub tcx_printable: bool,
     /// pdfTeX's `frozen_primitive`: the internal form of \pdfprimitive (0 until e-TeX mode).
     pub frozen_primitive: u32,
     /// main_control should dispatch `cur_cmd` again without fetching (`goto reswitch`).
@@ -371,6 +374,7 @@ impl Engine {
             frozen_primitive: 0,
             prim_copies: HashMap::new(),
             etex: false,
+            tcx_printable: false,
             is_in_csname: false,
             start_time: std::time::Instant::now(),
             randoms: crate::random::Randoms::new(0),
@@ -880,7 +884,7 @@ impl Engine {
         }
         let nl = self.eq.int[eqtb::int::NEW_LINE_CHAR];
         self.eq.int[eqtb::int::NEW_LINE_CHAR] = -1;
-        if (32..127).contains(&c) {
+        if (32..127).contains(&c) || (self.tcx_printable && (c >= 128 || (9..=11).contains(&c))) {
             self.print_char(c);
         } else {
             self.print_char(b'^');

@@ -545,6 +545,11 @@ impl Engine {
                         let v = self.fonts[self.eq.cur_font].param(5);
                         self.scan_optional_space();
                         Some(v)
+                    } else if self.etex && self.scan_keyword("px") {
+                        // pdfTeX's unit \pdfpxdimen
+                        let v = self.eq.dimen[crate::eqtb::dimen::PDF_PX_DIMEN];
+                        self.scan_optional_space();
+                        Some(v)
                     } else {
                         None
                     }
