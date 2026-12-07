@@ -1159,19 +1159,50 @@ impl<'a> Out<'a> {
     fn place_xobject(&mut self, name: &str, n: i32, h: Scaled, v: Scaled, sx: Option<(Scaled, Scaled)>) {
         self.end_text();
         self.c.push_str("q\n");
-        match sx {
-            // Images are unit squares (a PDF page included as an image is mapped to one).
-            Some((w, ht)) => {
-                print_real(&mut self.c, crate::microtype::ext_xn_over_d(w, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+        let x = self.hoff + h - self.origin_h;
+        let y = self.origin_v - (self.voff + v);
+        let pdf_page = match self.objs.get(&n) {
+            Some(crate::pdfext::PdfObj::XImage(im)) => match im.data {
+                crate::image::ImageData::Pdf { rotate, .. } => Some((im.bbox, rotate)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let xn = crate::microtype::ext_xn_over_d;
+        match (sx, pdf_page) {
+            // A PDF page is a form in its own units: scaled by the ratio of
+            // sizes and moved by its box's origin.
+            (Some((w, ht)), Some((bb, rotate))) => {
+                let (mut iw, mut ih) = (bb[2] - bb[0], bb[3] - bb[1]);
+                if rotate == 90 || rotate == 270 {
+                    std::mem::swap(&mut iw, &mut ih);
+                }
+                let (iw, ih) = (iw.max(1), ih.max(1));
+                print_real(&mut self.c, xn(w, 1_000_000, iw) as i64, 6);
                 self.c.push_str(" 0 0 ");
-                print_real(&mut self.c, crate::microtype::ext_xn_over_d(ht, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                print_real(&mut self.c, xn(ht, 1_000_000, ih) as i64, 6);
                 self.c.push(' ');
+                self.print_bp(x - xn(w, bb[0], iw));
+                self.c.push(' ');
+                self.print_bp(y - xn(ht, bb[1], ih));
             }
-            None => self.c.push_str("1 0 0 1 "),
+            // Bitmaps are unit squares.
+            (Some((w, ht)), None) => {
+                print_real(&mut self.c, xn(w, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                self.c.push_str(" 0 0 ");
+                print_real(&mut self.c, xn(ht, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
+                self.c.push(' ');
+                self.print_bp(x);
+                self.c.push(' ');
+                self.print_bp(y);
+            }
+            (None, _) => {
+                self.c.push_str("1 0 0 1 ");
+                self.print_bp(x);
+                self.c.push(' ');
+                self.print_bp(y);
+            }
         }
-        self.print_bp(self.hoff + h - self.origin_h);
-        self.c.push(' ');
-        self.print_bp(self.origin_v - (self.voff + v));
         let k = self.names.get(&n).copied().unwrap_or(n);
         let _ = write!(self.c, " cm\n/{name}{k} Do\nQ\n");
         if !self.xobjects.contains(&n) {
@@ -2395,16 +2426,16 @@ fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image, copies: &mut
 }
 
 /// A number for a PDF dictionary: up to 6 decimals, without trailing zeros.
+/// `%.8f` without trailing zeros (pdftoepdf.cc's `stripzeros`).
 fn fnum(x: f64) -> String {
-    let s = format!("{x:.6}");
+    let s = format!("{x:.8}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX does:
-/// its contents, with the resources they use copied over. The form maps the
-/// page's box (rotated as the page says) onto the unit square, so it is
-/// placed like a bitmap image.
+/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX's
+/// `write_epdf` does: its contents, with the resources they use copied over,
+/// in the page's box, with a matrix only for a rotated page.
 #[allow(clippy::too_many_arguments)]
 fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64, attr: &str, copies: &mut PdfCopies) -> Result<(), String> {
     use crate::pdfread::{get, write_dict, write_obj, Obj, PdfFile};
@@ -2426,24 +2457,20 @@ fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: 
             id
         })
     };
-    let [llx, lly, urx, ury] = bbox;
-    let (bw, bh) = ((urx - llx).max(1e-6), (ury - lly).max(1e-6));
+    let [x1, y1, x2, y2] = bbox;
+    let f8 = fnum;
     let m = match rotate {
-        90 => [0.0, -1.0 / bw, 1.0 / bh, 0.0, -lly / bh, urx / bw],
-        180 => [-1.0 / bw, 0.0, 0.0, -1.0 / bh, urx / bw, ury / bh],
-        270 => [0.0, 1.0 / bw, -1.0 / bh, 0.0, ury / bh, -llx / bw],
-        _ => [1.0 / bw, 0.0, 0.0, 1.0 / bh, -llx / bw, -lly / bh],
+        90 => Some([0.0, -1.0, 1.0, 0.0, x1 - y1, y1 + x2]),
+        180 => Some([-1.0, 0.0, 0.0, -1.0, x1 + x2, y1 + y2]),
+        270 => Some([0.0, 1.0, -1.0, 0.0, x1 + y2, y1 - x1]),
+        _ => None,
     };
     let mut dict: Vec<u8> = Vec::new();
-    let _ = write!(
-        dict,
-        "/Type /XObject /Subtype /Form {attr}/FormType 1 /BBox [{} {} {} {}] /Matrix [{}] /Resources ",
-        fnum(llx),
-        fnum(lly),
-        fnum(urx),
-        fnum(ury),
-        m.iter().map(|x| fnum(*x)).collect::<Vec<_>>().join(" ")
-    );
+    let _ = write!(dict, "/Type /XObject /Subtype /Form {attr}/FormType 1 ");
+    if let Some(m) = m {
+        let _ = write!(dict, "/Matrix [{}] ", m.iter().map(|x| f8(*x)).collect::<Vec<_>>().join(" "));
+    }
+    let _ = write!(dict, "/BBox [{} {} {} {}] /Resources ", f8(x1), f8(y1), f8(x2), f8(y2));
     write_obj(&p.resources, &mut dict, &mut |n, g| map(n, g, w, &mut queue));
     if let Some(g) = get(&p.dict, "Group") {
         dict.extend_from_slice(b" /Group ");
