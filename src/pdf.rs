@@ -1234,6 +1234,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         w.stream(n as usize, &d, c.as_bytes(), compress);
     }
     // Other objects made by primitives
+    let mut pdf_copies = HashMap::new();
     for &n in &objnums {
         let id = *n as usize;
         match st.objs.get(n) {
@@ -1258,7 +1259,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 w.buf.extend_from_slice(b);
                 w.buf.extend_from_slice(b"\nendobj\n");
             }
-            Some(crate::pdfext::PdfObj::XImage(im)) => write_image(&mut w, id, im),
+            Some(crate::pdfext::PdfObj::XImage(im)) => write_image(&mut w, id, im, &mut pdf_copies),
             _ => {}
         }
     }
@@ -1479,9 +1480,18 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     w.buf
 }
 
-fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {
+/// Objects already copied from included PDF files: (file, object) to id.
+type PdfCopies = HashMap<(usize, u32), usize>;
+
+fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image, copies: &mut PdfCopies) {
     let attr = im.attr.as_ref().map(|a| format!("{} ", String::from_utf8_lossy(a))).unwrap_or_default();
     match &im.data {
+        crate::image::ImageData::Pdf { data, page, bbox, rotate } => {
+            if write_pdf_page(w, id, data, *page, *bbox, *rotate, &attr, copies).is_err() {
+                // The file was read when \pdfximage ran; draw nothing if it is unusable now.
+                w.stream(id, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"", false);
+            }
+        }
         crate::image::ImageData::Jpeg { data, components } => {
             let cs = match components {
                 1 => "/DeviceGray",
@@ -1509,6 +1519,123 @@ fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {
             w.raw_stream(id, d.trim_end(), data, true);
         }
     }
+}
+
+/// A number for a PDF dictionary: up to 6 decimals, without trailing zeros.
+fn fnum(x: f64) -> String {
+    let s = format!("{x:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// Embeds page `page` of a PDF file as form XObject `id`, as pdfTeX does:
+/// its contents, with the resources they use copied over. The form maps the
+/// page's box (rotated as the page says) onto the unit square, so it is
+/// placed like a bitmap image.
+#[allow(clippy::too_many_arguments)]
+fn write_pdf_page(w: &mut Writer, id: usize, data: &std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64, attr: &str, copies: &mut PdfCopies) -> Result<(), String> {
+    use crate::pdfread::{get, write_dict, write_obj, Obj, PdfFile};
+    let f = PdfFile::open(data)?;
+    let pages = f.pages();
+    let p = pages.get(page as usize - 1).ok_or("no such page")?;
+    // Objects are shared by every inclusion of the same file, as in pdfTeX.
+    let file_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut h);
+        h.finish() as usize
+    };
+    let mut queue: Vec<(u32, usize)> = Vec::new();
+    let mut map = |n: u32, _g: u16, w: &mut Writer, queue: &mut Vec<(u32, usize)>| -> usize {
+        *copies.entry((file_key, n)).or_insert_with(|| {
+            let id = w.alloc();
+            queue.push((n, id));
+            id
+        })
+    };
+    let [llx, lly, urx, ury] = bbox;
+    let (bw, bh) = ((urx - llx).max(1e-6), (ury - lly).max(1e-6));
+    let m = match rotate {
+        90 => [0.0, -1.0 / bw, 1.0 / bh, 0.0, -lly / bh, urx / bw],
+        180 => [-1.0 / bw, 0.0, 0.0, -1.0 / bh, urx / bw, ury / bh],
+        270 => [0.0, 1.0 / bw, -1.0 / bh, 0.0, ury / bh, -llx / bw],
+        _ => [1.0 / bw, 0.0, 0.0, 1.0 / bh, -llx / bw, -lly / bh],
+    };
+    let mut dict: Vec<u8> = Vec::new();
+    let _ = write!(
+        dict,
+        "/Type /XObject /Subtype /Form {attr}/FormType 1 /BBox [{} {} {} {}] /Matrix [{}] /Resources ",
+        fnum(llx),
+        fnum(lly),
+        fnum(urx),
+        fnum(ury),
+        m.iter().map(|x| fnum(*x)).collect::<Vec<_>>().join(" ")
+    );
+    write_obj(&p.resources, &mut dict, &mut |n, g| map(n, g, w, &mut queue));
+    if let Some(g) = get(&p.dict, "Group") {
+        dict.extend_from_slice(b" /Group ");
+        write_obj(g, &mut dict, &mut |n, gg| map(n, gg, w, &mut queue));
+    }
+    // The contents: one stream is copied as it is; several are decoded and joined.
+    let contents = get(&p.dict, "Contents").map(|c| f.resolve(c)).unwrap_or(Obj::Null);
+    let streams: Vec<Obj> = match contents {
+        Obj::Array(v) => v.iter().map(|x| f.resolve(x)).collect(),
+        o @ Obj::Stream(..) => vec![o],
+        _ => vec![],
+    };
+    let mut body: Vec<u8> = Vec::new();
+    if let [Obj::Stream(d, a, b)] = &streams[..] {
+        let raw = &data[*a..*b];
+        for k in ["Filter", "DecodeParms"] {
+            if let Some(v) = get(d, k) {
+                body.push(b' ');
+                crate::pdfread::write_name(k.as_bytes(), &mut body);
+                body.push(b' ');
+                write_obj(&f.resolve(v), &mut body, &mut |n, g| map(n, g, w, &mut queue));
+            }
+        }
+        w.begin(id);
+        w.buf.extend_from_slice(b"<< ");
+        w.buf.extend_from_slice(&dict);
+        w.buf.extend_from_slice(&body);
+        let _ = IoWrite::write_fmt(&mut w.buf, format_args!(" /Length {} >>\nstream\n", raw.len()));
+        w.buf.extend_from_slice(raw);
+        w.buf.extend_from_slice(b"\nendstream\nendobj\n");
+    } else {
+        let mut content = Vec::new();
+        for s in &streams {
+            if let Obj::Stream(d, a, b) = s {
+                content.extend_from_slice(&f.decode(d, &data[*a..*b])?);
+                content.push(b'\n');
+            }
+        }
+        let z = deflate(w.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::default(), true)), &content);
+        w.raw_stream(id, &String::from_utf8_lossy(&dict), &z, true);
+    }
+    // The objects the page's resources refer to, and the ones they refer to.
+    while let Some((n, nid)) = queue.pop() {
+        let o = f.get(n);
+        let mut out = Vec::new();
+        match &o {
+            // A page reached from the resources (an annotation's /P, say) is not copied.
+            Obj::Dict(d) if matches!(get(d, "Type"), Some(Obj::Name(t)) if t == b"Page" || t == b"Pages") => out.extend_from_slice(b"null"),
+            Obj::Stream(d, a, b) => {
+                let raw = data[*a..*b].to_vec();
+                write_dict(d, &mut out, &mut |n, g| map(n, g, w, &mut queue), &["Length"]);
+                out.truncate(out.len() - 2);
+                let _ = write!(out, "/Length {} >>\nstream\n", raw.len());
+                w.begin(nid);
+                w.buf.extend_from_slice(&out);
+                w.buf.extend_from_slice(&raw);
+                w.buf.extend_from_slice(b"\nendstream\nendobj\n");
+                continue;
+            }
+            _ => write_obj(&o, &mut out, &mut |n, g| map(n, g, w, &mut queue)),
+        }
+        // Everything written by `write_obj` is ASCII.
+        w.obj(nid, &String::from_utf8_lossy(&out));
+    }
+    Ok(())
 }
 
 // ----------------------------------------------------------------------

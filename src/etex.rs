@@ -256,6 +256,8 @@ impl Engine {
             PDF_RETVAL_CODE => self.pdf.retval,
             PDF_LAST_XIMAGE_COLORDEPTH_CODE => self.pdf.last_ximage_colordepth,
             PDF_LAST_LINK_CODE => self.pdf.last_link,
+            // Restricted shell escape, pdflatex's default (see `shell.rs`).
+            PDF_SHELL_ESCAPE_CODE => 2,
             _ => 0,
         }
     }
@@ -1341,8 +1343,25 @@ impl Engine {
             }
             PDF_XIMAGE_BBOX_CODE => {
                 self.scan_int();
+                let n = self.cur_val;
+                let bbox = match self.pdf.objs.get(&n) {
+                    Some(crate::pdfext::PdfObj::XImage(im)) => Some(im.bbox),
+                    _ => None,
+                };
+                let Some(bbox) = bbox else {
+                    self.pdf_error("pdfximagebbox", "invalid image");
+                    return;
+                };
                 self.scan_int();
-                b"0pt".to_vec()
+                if !(1..=4).contains(&self.cur_val) {
+                    self.pdf_error("pdfximagebbox", "invalid parameter");
+                    return;
+                }
+                let v = bbox[self.cur_val as usize - 1];
+                self.capture(|e| {
+                    e.print_scaled(v);
+                    e.print("pt");
+                })
             }
             _ => Vec::new(),
         };

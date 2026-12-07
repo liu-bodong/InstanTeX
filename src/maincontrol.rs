@@ -1647,6 +1647,9 @@ impl Engine {
         self.scan_int();
         if self.cur_val < 0 {
             17
+        } else if self.cur_val == 18 && self.etex {
+            // web2c keeps stream 18 for \write18 (shell escape).
+            18
         } else if self.cur_val > 15 {
             16
         } else {
@@ -1711,6 +1714,24 @@ impl Engine {
         let q = self.expand_write_toks(toks);
         let old = self.selector;
         let j = stream as usize;
+        if j == 18 && self.etex {
+            // web2c's \write18 in restricted mode, as pdflatex runs by default.
+            let cmd = self.capture(|e| e.token_show(&q));
+            self.selector = if self.eq.int[int::TRACING_ONLINE] <= 0 { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
+            self.print_nl("runsystem(");
+            self.print_bytes(&cmd);
+            self.print(")...");
+            match crate::shell::run_restricted(&cmd, &self.finder.cwd) {
+                crate::shell::Outcome::QuoteError => self.print("quotation error in system command"),
+                crate::shell::Outcome::Disabled => self.print("disabled (restricted)"),
+                crate::shell::Outcome::Ran => self.print("executed safely (allowed)"),
+            }
+            self.print_char(b'.');
+            self.print_nl("");
+            self.print_ln();
+            self.selector = old;
+            return;
+        }
         if j < 16 && self.write_open[j] {
             self.selector = j as u8;
         } else {

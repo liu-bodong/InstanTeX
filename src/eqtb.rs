@@ -73,6 +73,8 @@ pub mod int {
     pub const PDF_PK_RESOLUTION: usize = 60;
     pub const PDF_MAJOR_VERSION: usize = 64;
     pub const PDF_MINOR_VERSION: usize = 65;
+    pub const PDF_PAGEBOX: usize = 67;
+    pub const PDF_INCLUSION_ERRORLEVEL: usize = 68;
     pub const PDF_OBJCOMPRESSLEVEL: usize = 76;
     pub const PDF_GEN_TOUNICODE: usize = 80;
     pub const PDF_DRAFTMODE: usize = 81;

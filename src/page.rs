@@ -1033,6 +1033,11 @@ impl Engine {
                     self.print_char(b'}');
                 }
             }
+            for name in std::mem::take(&mut self.pdf.image_notes) {
+                self.print(" <");
+                self.print(&name);
+                self.print(">");
+            }
             self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
             self.total_pages += 1;
         }

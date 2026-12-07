@@ -11,6 +11,9 @@ pub enum ImageData {
     /// PNG pixel data, re-encoded for PDF: `data` is zlib-compressed, with the
     /// PNG predictors when `predictor` is set.
     Png { data: Vec<u8>, colorspace: String, bpc: u8, colors: u8, predictor: bool, smask: Option<Vec<u8>>, palette: Option<Vec<u8>> },
+    /// A page of a PDF file, embedded as a form XObject: the whole file, the
+    /// page (from 1), its box in PDF units and its rotation.
+    Pdf { data: std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64 },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -23,6 +26,10 @@ pub struct Image {
     pub pages: i32,
     pub colordepth: i32,
     pub attr: Option<Vec<u8>>,
+    /// The bounding box for \pdfximagebbox (a PDF's chosen box, else 0 0 width height).
+    pub bbox: [Scaled; 4],
+    /// The file name, as found.
+    pub name: String,
     pub data: ImageData,
 }
 
@@ -39,20 +46,68 @@ fn be32(b: &[u8]) -> u32 {
 }
 
 impl Image {
-    pub fn read(path: &Path, _page: i32, attr: Option<Vec<u8>>, w: Scaled, h: Scaled, d: Scaled, default_res: i32) -> Result<Image, String> {
+    /// Reads an image; `pdf_box` is the box to use for a PDF page and
+    /// `warn` gets pdfTeX's warnings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read(path: &Path, page: i32, pdf_box: &str, max_minor: i32, attr: Option<Vec<u8>>, w: Scaled, h: Scaled, d: Scaled, default_res: i32, warn: &mut dyn FnMut(String)) -> Result<Image, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read image file: {e}"))?;
+        if bytes.starts_with(b"%PDF") || bytes.windows(5).take(1024).any(|x| x == b"%PDF-") {
+            return Self::read_pdf(bytes, page, pdf_box, max_minor, attr, w, h, d, warn);
+        }
         let (px_w, px_h, xr, yr, colordepth, data) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             read_png(&bytes)?
         } else if bytes.starts_with(&[0xFF, 0xD8]) {
             read_jpeg(&bytes)?
-        } else if bytes.starts_with(b"%PDF") {
-            return Err("PDF inclusion is not supported yet".into());
         } else {
             return Err("unknown graphics file format".into());
         };
-        let mut im = Image { width: w, height: h, depth: d, px_width: px_w, px_height: px_h, pages: 1, colordepth, attr, data };
+        let mut im = Image { width: w, height: h, depth: d, px_width: px_w, px_height: px_h, pages: 1, colordepth, attr, bbox: [0; 4], name: String::new(), data };
         im.scale(xr, yr, default_res);
+        im.bbox = [0, 0, im.width, im.height + im.depth];
         Ok(im)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_pdf(bytes: Vec<u8>, page: i32, pdf_box: &str, max_minor: i32, attr: Option<Vec<u8>>, w: Scaled, h: Scaled, d: Scaled, warn: &mut dyn FnMut(String)) -> Result<Image, String> {
+        let (pages, bbox, rotate, (major, minor)) = crate::pdfread::page_info(&bytes, page, pdf_box)?;
+        // `max_minor` is negative when \pdfinclusionerrorlevel silences the check.
+        if max_minor >= 0 && (major > 1 || minor as i32 > max_minor) {
+            warn(format!("PDF inclusion: found PDF version <{major}.{minor}>, but at most version <1.{max_minor}> allowed"));
+        }
+        // pdfTeX's `bp2int`: big points to scaled points, rounded.
+        let sp = |x: f64| (x * 65781.76).round() as Scaled;
+        let (bw, bh) = (sp(bbox[2]) - sp(bbox[0]), sp(bbox[3]) - sp(bbox[1]));
+        let (x, y) = if rotate % 180 == 90 { (bh, bw) } else { (bw, bh) };
+        let mut im = Image {
+            width: w,
+            height: h,
+            depth: d,
+            px_width: 0,
+            px_height: 0,
+            pages,
+            colordepth: 0,
+            attr,
+            bbox: [sp(bbox[0]), sp(bbox[1]), sp(bbox[2]), sp(bbox[3])],
+            name: String::new(),
+            data: ImageData::Pdf { data: std::rc::Rc::new(bytes), page: page.max(1), bbox, rotate },
+        };
+        im.scale_to(x as i64, y as i64);
+        Ok(im)
+    }
+
+    /// pdfTeX's `scale_image` for an image whose natural size is `x` by `y`.
+    fn scale_to(&mut self, x: i64, y: i64) {
+        let running = |v: Scaled| v == NULL_FLAG;
+        if x <= 0 || y <= 0 {
+            for v in [&mut self.width, &mut self.height, &mut self.depth] {
+                if running(*v) {
+                    *v = 0;
+                }
+            }
+            return;
+        }
+        let (wv, hv) = (x as Scaled, y as Scaled);
+        self.fit(wv, hv, x, y);
     }
 
     /// pdfTeX's `scale_image`.
@@ -82,6 +137,13 @@ impl Image {
                 hv = xn_over_d(ONE_HUNDRED_INCH, y, 7200);
             }
         }
+        self.fit(wv, hv, x, y);
+    }
+
+    /// The end of `scale_image`: fills in the running dimensions from the
+    /// natural size `wv` by `hv`, keeping the aspect ratio `x`:`y`.
+    fn fit(&mut self, wv: Scaled, hv: Scaled, x: i64, y: i64) {
+        let running = |v: Scaled| v == NULL_FLAG;
         if running(self.width) && running(self.height) && running(self.depth) {
             self.width = wv;
             self.height = hv;
