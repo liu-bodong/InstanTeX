@@ -56,7 +56,7 @@ impl Engine {
     }
 
     fn print_font_and_char(&mut self, f: usize, c: u16) {
-        self.print_font_id(f);
+        self.print_font_identifier(f);
         self.print_char(b' ');
         self.print_ch(c as u32);
     }
@@ -359,6 +359,11 @@ impl Engine {
                     }
                 }
             }
+            Node::MarginKern { width, left, .. } => {
+                self.print_esc("kern");
+                self.print_scaled(*width);
+                self.print(if *left { " (left margin)" } else { " (right margin)" });
+            }
             Node::Kern { width, subtype, .. } => {
                 if *subtype != MU_GLUE {
                     self.print_esc("kern");
@@ -597,7 +602,7 @@ impl Engine {
             match p {
                 Node::Char { font, ch } => {
                     if *font as usize != self.font_in_short_display {
-                        self.print_font_id(*font as usize);
+                        self.print_font_identifier(*font as usize);
                         self.print_char(b' ');
                         self.font_in_short_display = *font as usize;
                     }

@@ -809,7 +809,9 @@ pub fn write_dict(d: &Dict, out: &mut Vec<u8>, map: &mut dyn FnMut(u32, u16) -> 
 
 /// Reads what \pdfximage needs to know about page `page` (from 1) of a PDF
 /// file: the number of pages, and the chosen box and rotation of the page.
-pub fn page_info(data: &[u8], page: i32, which: &str) -> Result<(i32, [f64; 4], i64, (u32, u32)), String> {
+/// The page count, the page's box and rotation, the PDF version, and whether
+/// the page has a transparency group.
+pub fn page_info(data: &[u8], page: i32, which: &str) -> Result<(i32, [f64; 4], i64, (u32, u32), bool), String> {
     let f = PdfFile::open(data)?;
     let pages = f.pages();
     if pages.is_empty() {
@@ -818,7 +820,7 @@ pub fn page_info(data: &[u8], page: i32, which: &str) -> Result<(i32, [f64; 4], 
     let Some(p) = pages.get((page.max(1) - 1) as usize) else {
         return Err(format!("PDF inclusion: required page does not exist <{}>", pages.len()));
     };
-    Ok((pages.len() as i32, p.bbox(which), p.rotate, f.version()))
+    Ok((pages.len() as i32, p.bbox(which), p.rotate, f.version(), get(&p.dict, "Group").is_some()))
 }
 
 #[cfg(test)]

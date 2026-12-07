@@ -87,7 +87,7 @@ impl Engine {
                         }
                     }
                 }
-                Node::Kern { width, .. } | Node::Math { width, .. } => x += *width,
+                Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => x += *width,
                 Node::Whatsit(wt) => {
                     if let Some((ww, wh, wd)) = wt.ref_dims() {
                         x += ww;

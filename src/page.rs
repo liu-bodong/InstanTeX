@@ -1025,9 +1025,19 @@ impl Engine {
             };
             let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
             self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
-            for name in std::mem::take(&mut self.pdf.image_notes) {
+            let mut page_group = false;
+            for (name, group) in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
                 self.print(&name);
+                if group {
+                    if page_group && self.eq.int[int::PDF_SUPPRESS_WARNING_PAGE_GROUP] <= 0 {
+                        self.print_ln();
+                        self.print_ln();
+                        self.print(&format!("pdfTeX warning: pdflatex (file {name}): PDF inclusion: multiple pdfs with page group included in a single page"));
+                        self.print_ln();
+                    }
+                    page_group = true;
+                }
                 self.print(">");
             }
             if let Some(mut st) = self.synctex.take() {
@@ -1051,6 +1061,9 @@ impl Engine {
     /// pdfTeX prints `{file.enc}` when a re-encoded font is first used.
     /// pdfTeX also reads its font map when the first font is used, and says so.
     fn font_first_used(&mut self, f: u16) {
+        // An expanded font is drawn with its base font.
+        let b = self.fonts.get(f as usize).map_or(0, |x| x.ex.blink);
+        let f = if b != 0 { b as u16 } else { f };
         if !self.fonts_shipped.insert(f) {
             return;
         }

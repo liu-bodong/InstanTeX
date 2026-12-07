@@ -123,7 +123,7 @@ pub fn attach(fonts: &[Font], finder: &FileFinder) -> Option<Vec<Font>> {
         }
         let f = &list[i];
         // Only TFM fonts that have a VF file (not \letterspacefont copies or the null font).
-        if f.letterspace.is_some() || f.name.is_empty() || f.vf.is_some() {
+        if f.letterspace.is_some() || f.name.is_empty() || f.vf.is_some() || f.ex.blink != 0 {
             i += 1;
             continue;
         }

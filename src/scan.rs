@@ -334,7 +334,7 @@ impl Engine {
                         self.scan_char_num();
                         let c = self.cur_val as usize;
                         match crate::tfm::Font::pdf_code_index(m) {
-                            Some(k) => self.fonts[f].get_pdf_code(k, c),
+                            Some(k) => self.pdf_code(f, k, c as u16),
                             None => self.fonts[f].get_tag_code(c as u16),
                         }
                     }

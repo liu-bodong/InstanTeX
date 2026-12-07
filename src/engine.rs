@@ -1341,4 +1341,32 @@ impl Engine {
         let t = self.font_id_text(f);
         self.print_esc_bytes(&t);
     }
+
+    /// pdfTeX's `print_font_identifier`: the font's name, then its file name
+    /// when \pdftracingfonts > 0, or else how much it is expanded.
+    pub fn print_font_identifier(&mut self, f: usize) {
+        let b = self.fonts[f].ex.blink;
+        self.print_font_id(if b != 0 { b } else { f });
+        if self.eq.int[crate::eqtb::int::PDF_TRACING_FONTS] > 0 {
+            self.print(" (");
+            let name = self.fonts[f].name.clone();
+            self.print_bytes(&name);
+            if self.fonts[f].size != self.fonts[f].dsize {
+                self.print_char(b'@');
+                self.print_scaled(self.fonts[f].size);
+                self.print("pt");
+            }
+            self.print(")");
+        } else {
+            let e = self.fonts[f].ex.ratio;
+            if e != 0 {
+                self.print(" (");
+                if e > 0 {
+                    self.print_char(b'+');
+                }
+                self.print_int(e as i64);
+                self.print(")");
+            }
+        }
+    }
 }

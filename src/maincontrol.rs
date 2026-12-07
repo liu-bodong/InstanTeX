@@ -1158,7 +1158,7 @@ impl Engine {
         if c > COPY_CODE {
             // e-TeX's \pagediscards and \splitdiscards
             let l = std::mem::take(if c == LAST_BOX_CODE { &mut self.page_disc } else { &mut self.split_disc });
-            self.cur_list.list.extend(l);
+            self.cur_list.list.extend(l.into_iter().filter(|n| !matches!(n, Node::MarginKern { .. })));
             return;
         }
         self.scan_register_num();
@@ -1185,7 +1185,8 @@ impl Engine {
                 _ => Vec::new(),
             }
         };
-        self.cur_list.list.extend(list);
+        // pdfTeX drops margin kerns from unboxed material.
+        self.cur_list.list.extend(list.into_iter().filter(|n| !matches!(n, Node::MarginKern { .. })));
     }
 
     fn append_italic_correction(&mut self) {

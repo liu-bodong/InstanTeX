@@ -102,7 +102,8 @@ pub struct PdfState {
     /// it writes an image, on the first page that uses it).
     pub images_written: std::collections::HashSet<i32>,
     /// Names to print once the page being shipped has been announced.
-    pub image_notes: Vec<String>,
+    /// Images first written on the page being shipped, and whether each is a PDF page with a group.
+    pub image_notes: Vec<(String, bool)>,
     /// \pdfmatch's last match: the position and text of the match and its groups.
     pub last_match: Vec<Option<(usize, Vec<u8>)>>,
 }
@@ -876,13 +877,7 @@ impl Engine {
                 }
             }
             PDF_FONT_EXPAND_CODE => {
-                // read_expand_font: \pdffontexpand f stretch shrink step [autoexpand]
-                self.scan_font_ident();
-                self.scan_optional_equals();
-                self.scan_int();
-                self.scan_int();
-                self.scan_int();
-                self.scan_keyword("autoexpand");
+                self.read_expand_font();
             }
             RESET_TIMER_CODE => self.start_time = std::time::Instant::now(),
             SET_RANDOM_SEED_CODE => {
@@ -1007,27 +1002,12 @@ impl Engine {
         }
         let existed = self.pdf.dests.contains_key(&id);
         let n = self.pdf.dest_obj(id.clone());
+        // Only a destination already shipped out counts as a duplicate here;
+        // others are caught when shipped (pdfTeX's `do_dest`).
         if existed && self.pdf.dests_placed.contains(&n) {
-            if self.eq.int[int::PDF_SUPPRESS_WARNING_DUP_DEST] <= 0 {
-                self.pdf_warning("ext4", "destination with the same identifier (", true, false);
-                match &id {
-                    DestId::Name(s) => {
-                        self.print("name{");
-                        self.print_bytes(s);
-                        self.print("}");
-                    }
-                    DestId::Num(k) => {
-                        self.print("num");
-                        self.print_int(*k as i64);
-                    }
-                }
-                self.print(") has been already used, duplicate ignored");
-                self.print_ln();
-                self.show_context();
-            }
+            self.warn_dest_dup(&id);
             return;
         }
-        self.pdf.dests_placed.insert(n);
         self.append_whatsit(Whatsit::PdfDest { n, kind, zoom, width, height, depth });
     }
 
@@ -1120,8 +1100,39 @@ impl Engine {
 
     /// Handles one pdfTeX whatsit at shipping time; `pos` is its (h, v)
     /// position in sp from the page's top-left corner.
+    /// pdfTeX's `warn_dest_dup`.
+    fn warn_dest_dup(&mut self, id: &DestId) {
+        if self.eq.int[int::PDF_SUPPRESS_WARNING_DUP_DEST] > 0 {
+            return;
+        }
+        self.pdf_warning("ext4", "destination with the same identifier (", true, false);
+        match id {
+            DestId::Name(s) => {
+                self.print("name{");
+                self.print_bytes(s);
+                self.print("}");
+            }
+            DestId::Num(k) => {
+                self.print("num");
+                self.print_int(*k as i64);
+            }
+        }
+        self.print(") has been already used, duplicate ignored");
+        self.print_ln();
+        self.show_context();
+    }
+
     pub fn pdf_ship_whatsit(&mut self, w: &mut Whatsit, pos: (Scaled, Scaled)) {
         match w {
+            Whatsit::PdfDest { n, .. } => {
+                if !self.pdf.dests_placed.insert(*n) {
+                    let n = *n;
+                    if let Some(id) = self.pdf.dests.iter().find(|(_, v)| **v == n).map(|(k, _)| k.clone()) {
+                        self.warn_dest_dup(&id);
+                    }
+                    *w = Whatsit::PdfSimple { code: 0 };
+                }
+            }
             Whatsit::PdfLiteral { late: true, data, .. } => {
                 if let PdfData::Toks(t) = data {
                     let t = t.clone();
@@ -1169,7 +1180,8 @@ impl Engine {
             Whatsit::PdfRefXImage { n, .. } => {
                 if self.pdf.images_written.insert(*n) {
                     if let Some(PdfObj::XImage(im)) = self.pdf.objs.get(n) {
-                        self.pdf.image_notes.push(im.name.clone());
+                        let group = matches!(im.data, crate::image::ImageData::Pdf { group: true, .. });
+                        self.pdf.image_notes.push((im.name.clone(), group));
                     }
                 }
             }

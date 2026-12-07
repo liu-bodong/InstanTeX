@@ -17,6 +17,7 @@ pub mod random;
 pub mod rawvec;
 pub mod pdfext;
 pub mod image;
+pub mod microtype;
 pub mod pdfread;
 pub mod regex;
 pub mod shell;

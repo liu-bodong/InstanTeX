@@ -1195,7 +1195,7 @@ impl Engine {
                 Node::Char { font, ch } | Node::Lig { font, ch, .. } => (self.fonts[*font as usize].char_width(*ch), true),
                 Node::HList(x) | Node::VList(x) => (x.width, true),
                 Node::Rule { width, .. } => (*width, true),
-                Node::Kern { width, .. } | Node::Math { width, .. } => (*width, false),
+                Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => (*width, false),
                 Node::Whatsit(w) => (w.ref_dims().map_or(0, |d| d.0), false),
                 Node::Glue { glue: g, subtype, .. } => {
                     if b.glue_sign == STRETCHING {

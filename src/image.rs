@@ -13,7 +13,7 @@ pub enum ImageData {
     Png { data: Vec<u8>, colorspace: String, bpc: u8, colors: u8, predictor: bool, smask: Option<Vec<u8>>, palette: Option<Vec<u8>> },
     /// A page of a PDF file, embedded as a form XObject: the whole file, the
     /// page (from 1), its box in PDF units and its rotation.
-    Pdf { data: std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64 },
+    Pdf { data: std::rc::Rc<Vec<u8>>, page: i32, bbox: [f64; 4], rotate: i64, group: bool },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -69,7 +69,7 @@ impl Image {
 
     #[allow(clippy::too_many_arguments)]
     fn read_pdf(bytes: Vec<u8>, page: i32, pdf_box: &str, max_minor: i32, attr: Option<Vec<u8>>, w: Scaled, h: Scaled, d: Scaled, warn: &mut dyn FnMut(String)) -> Result<Image, String> {
-        let (pages, bbox, rotate, (major, minor)) = crate::pdfread::page_info(&bytes, page, pdf_box)?;
+        let (pages, bbox, rotate, (major, minor), group) = crate::pdfread::page_info(&bytes, page, pdf_box)?;
         // `max_minor` is negative when \pdfinclusionerrorlevel silences the check.
         if max_minor >= 0 && (major > 1 || minor as i32 > max_minor) {
             warn(format!("PDF inclusion: found PDF version <{major}.{minor}>, but at most version <1.{max_minor}> allowed"));
@@ -89,7 +89,7 @@ impl Image {
             attr,
             bbox: [sp(bbox[0]), sp(bbox[1]), sp(bbox[2]), sp(bbox[3])],
             name: String::new(),
-            data: ImageData::Pdf { data: std::rc::Rc::new(bytes), page: page.max(1), bbox, rotate },
+            data: ImageData::Pdf { data: std::rc::Rc::new(bytes), page: page.max(1), bbox, rotate, group },
         };
         im.scale_to(x as i64, y as i64);
         Ok(im)

@@ -469,6 +469,8 @@ struct Out<'a> {
     c: String,
     in_text: bool,
     cur_font: Option<usize>,
+    /// The horizontal scale of the text matrix, for expanded fonts.
+    cur_scale: f64,
     in_tj: bool,
     /// PDF's idea of the current text x (bp), and the baseline y (bp) of the open run.
     pdf_x: f64,
@@ -495,6 +497,7 @@ impl<'a> Out<'a> {
             c: String::with_capacity(8192),
             in_text: false,
             cur_font: None,
+            cur_scale: 1.0,
             in_tj: false,
             pdf_x: 0.0,
             pdf_y: f64::NAN,
@@ -535,12 +538,23 @@ impl<'a> Out<'a> {
     }
 
     fn char(&mut self, f: usize, c: u16, h: Scaled, v: Scaled) {
+        // A font made by font expansion is drawn with its base font, scaled horizontally.
+        let ex = &self.fonts[f].ex;
+        if ex.blink != 0 {
+            return self.char_e(ex.blink, c, h, v, ex.ratio);
+        }
+        self.char_e(f, c, h, v, 0)
+    }
+
+    /// Draws `c` of `f` expanded by `e` thousandths.
+    fn char_e(&mut self, f: usize, c: u16, h: Scaled, v: Scaled, e: i32) {
         if let Some((base, shift)) = self.fonts[f].letterspace {
-            return self.char(base, c, h + shift, v);
+            return self.char_e(base, c, h + shift, v, e);
         }
         let fonts = self.fonts;
         if let Some(vf) = &fonts[f].vf {
-            let width = |g: usize, ch: u16| fonts.get(g).map_or(0, |x| x.char_width(ch));
+            // pdfTeX expands the fonts a virtual font uses, but not its movements.
+            let width = |g: usize, ch: u16| fonts.get(g).map_or(0, |x| crate::arith::round_xn_over_d(x.char_width(ch), 1000 + e, 1000));
             let mut ops = Vec::new();
             crate::vf::run(vf, c, fonts[f].size, h, v, &width, &mut |op| ops.push(op));
             for op in ops {
@@ -548,7 +562,7 @@ impl<'a> Out<'a> {
                     crate::vf::Op::Char { font, c, h, v } => {
                         // A virtual font may use another virtual font, but not itself.
                         if font != f {
-                            self.char(font, c, h, v);
+                            self.char_e(font, c, h, v, e);
                         }
                     }
                     crate::vf::Op::Rule { h, v, w, ht } => self.rule(h, v, w, ht),
@@ -564,7 +578,9 @@ impl<'a> Out<'a> {
             self.in_text = true;
             self.pdf_y = f64::NAN;
         }
-        if self.cur_font != Some(f) {
+        let scale = (1000 + e) as f64 / 1000.0;
+        if self.cur_font != Some(f) || self.cur_scale != scale {
+            self.cur_scale = scale;
             self.close_tj();
             let _ = write!(self.c, "/F{f} ");
             num(&mut self.c, fs);
@@ -573,7 +589,7 @@ impl<'a> Out<'a> {
             self.pdf_y = f64::NAN;
         }
         self.used[f].insert(c as u8);
-        let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / fs } else { 0.0 };
+        let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / (fs * scale) } else { 0.0 };
         if self.in_tj && (self.pdf_y - y).abs() < 1e-6 && adj.abs() < 30000.0 {
             if adj.abs() >= 0.01 {
                 self.c.push(')');
@@ -582,7 +598,8 @@ impl<'a> Out<'a> {
             }
         } else {
             self.close_tj();
-            self.c.push_str("1 0 0 1 ");
+            num(&mut self.c, scale);
+            self.c.push_str(" 0 0 1 ");
             num(&mut self.c, x);
             self.c.push(' ');
             num(&mut self.c, y);
@@ -604,7 +621,7 @@ impl<'a> Out<'a> {
         // Advance by the width PDF will use (from /Widths, rounded like we write it).
         let w = font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0;
         let w = (w * 1000.0).round() / 1000.0;
-        self.pdf_x = x + w * fs / 1000.0;
+        self.pdf_x = x + w * fs * scale / 1000.0;
     }
 
     fn rule(&mut self, h: Scaled, v: Scaled, wd: Scaled, ht: Scaled) {
@@ -879,7 +896,7 @@ impl<'a> Out<'a> {
                     }
                     cur_h += rule_wd;
                 }
-                Node::Kern { width, .. } | Node::Math { width, .. } => cur_h += *width,
+                Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => cur_h += *width,
                 _ => {}
             }
         }
@@ -1629,7 +1646,7 @@ type PdfCopies = HashMap<(usize, u32), usize>;
 fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image, copies: &mut PdfCopies) {
     let attr = im.attr.as_ref().map(|a| format!("{} ", String::from_utf8_lossy(a))).unwrap_or_default();
     match &im.data {
-        crate::image::ImageData::Pdf { data, page, bbox, rotate } => {
+        crate::image::ImageData::Pdf { data, page, bbox, rotate, .. } => {
             if write_pdf_page(w, id, data, *page, *bbox, *rotate, &attr, copies).is_err() {
                 // The file was read when \pdfximage ran; draw nothing if it is unusable now.
                 w.stream(id, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"", false);
@@ -1861,7 +1878,7 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
                 }
                 cur_h += d;
             }
-            Node::Kern { width, .. } | Node::Math { width, .. } => cur_h += *width,
+            Node::Kern { width, .. } | Node::Math { width, .. } | Node::MarginKern { width, .. } => cur_h += *width,
             _ => {}
         }
     }

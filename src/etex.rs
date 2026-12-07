@@ -1161,8 +1161,25 @@ impl Engine {
             }
             LEFT_MARGIN_KERN_CODE | RIGHT_MARGIN_KERN_CODE => {
                 self.scan_register_num();
-                // no character protrusion yet, so there are no margin kerns
-                b"0pt".to_vec()
+                let left = c == LEFT_MARGIN_KERN_CODE;
+                use crate::node::Node;
+                let list: Vec<Node> = match self.eq.boxes[self.cur_val as usize].as_deref() {
+                    Some(Node::HList(b)) => b.list.clone(),
+                    _ => {
+                        self.pdf_error("marginkern", "a non-empty hbox expected");
+                        Vec::new()
+                    }
+                };
+                // Skip what cannot protrude, and the \leftskip or \rightskip glue.
+                let skip_code = if left { crate::eqtb::glue::LEFT_SKIP } else { crate::eqtb::glue::RIGHT_SKIP } as u8 + 1;
+                let skip = |n: &&Node| crate::microtype::cp_skipable(n) || matches!(n, Node::Glue { subtype, .. } if *subtype == skip_code);
+                let found = if left { list.iter().find(|n| !skip(n)) } else { list.iter().rev().find(|n| !skip(n)) };
+                let mut s = match found {
+                    Some(Node::MarginKern { width, left: l, .. }) if *l == left => crate::arith::scaled_str(*width).into_bytes(),
+                    _ => b"0".to_vec(),
+                };
+                s.extend_from_slice(b"pt");
+                s
             }
             PDF_ESCAPE_STRING_CODE => {
                 let s = self.scan_pdf_ext_string();

@@ -101,6 +101,7 @@ impl Walk<'_> {
                         let _ = writeln!(self.out, ":{width}");
                     }
                 }
+                Node::MarginKern { width, .. } => cur_h += *width,
                 Node::Math { width, src, .. } => {
                     self.rec('$', *src, cur_h, base);
                     self.out.push('\n');
