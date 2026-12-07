@@ -313,7 +313,7 @@ fn search_rank(rel: &Path, subdir: &str) -> Option<u8> {
     if !rel.starts_with(subdir) {
         return None;
     }
-    if subdir != "tex/" {
+    if Path::new(subdir) != Path::new("tex") {
         return Some(0);
     }
     Some(if rel.starts_with("tex/latex") {
