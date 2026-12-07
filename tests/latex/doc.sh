@@ -11,7 +11,10 @@ work=$(mktemp -d)
 export INSTANTEX_CACHE="$work/cache"
 fail=0
 norm() {
-  sed -e '1,/^\*\*/d' -e '/^Here is how much/,$d' -e '/^Output written on/,$d' "$1" | sed -e 's/ *$//'
+  # pdflatex lists the embedded font files after its statistics, InstanTeX
+  # (which has none) right after the last `)': drop both.
+  sed -e '1,/^\*\*/d' -e '/^Here is how much/,$d' -e '/^Output written on/,$d' "$1" | sed -e 's/ *$//' |
+    awk 'skip { next } { i = index($0, ")</"); if (i) { print substr($0, 1, i); skip = 1; next } print }'
 }
 for doc in hello bench microtype; do
   mkdir -p "$work/$doc/ref"

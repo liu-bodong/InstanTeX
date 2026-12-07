@@ -22,8 +22,8 @@ else
   "$bin" --quiet "$name" >/dev/null 2>&1 || true
   label="$name"
 fi
-# Drop everything up to the `**' line and the final "Output written" line, which differ by design.
-norm() { sed -e '1,/^\*\*/d' -e '/^Output written on/d' -e '/^No pages of output/d' "$1"; }
+# Drop everything up to the `**' line, and from "Output written" on (pdfTeX's PDF statistics), which differ by design.
+norm() { sed -e '1,/^\*\*/d' -e '/^Output written on/,$d' -e '/^No pages of output/d' "$1"; }
 norm ref.log > a.txt
 norm "$name.log" > b.txt
 if diff -u a.txt b.txt > diff.txt; then

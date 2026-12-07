@@ -316,13 +316,27 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             pages_attr,
             link_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_LINK_MARGIN],
             dest_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_DEST_MARGIN],
+            thread_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_THREAD_MARGIN],
             compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
             pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
             pk_mode,
         };
-        let (data, warnings) = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        let instantex::pdf::PdfResult { data, files, warnings } = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        // pdfTeX lists the font files it embedded; TeX and DVI mode do not.
+        let listed = if e.etex && e.eq.int[instantex::eqtb::int::PDF_OUTPUT] > 0 { files } else { Vec::new() };
+        for f in listed {
+            e.print_char(b'<');
+            e.print(&f);
+            e.print_char(b'>');
+        }
         // In the log, so editors can tell that the PDF does not look as it should.
         for warning in warnings {
+            if warning.starts_with("pdfTeX warning") {
+                e.print_nl(&warning);
+                e.print_ln();
+                e.print_ln();
+                continue;
+            }
             e.print_nl(&format!("InstanTeX warning: {warning}."));
         }
         pdf_bytes = data.len();

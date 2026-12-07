@@ -1089,7 +1089,7 @@ impl Engine {
         }
     }
 
-    fn font_first_used(&mut self, f: u16) {
+    pub(crate) fn font_first_used(&mut self, f: u16) {
         // An expanded font is drawn with its base font.
         let b = self.fonts.get(f as usize).map_or(0, |x| x.ex.blink);
         let f = if b != 0 { b as u16 } else { f };

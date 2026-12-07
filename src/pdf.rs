@@ -528,6 +528,24 @@ struct Rendered {
     xobjects: Vec<i32>,
     annots: Vec<(Option<i32>, String)>,
     dests: Vec<DestOut>,
+    /// Article thread beads: the thread, its attributes and the bead's /Rect.
+    beads: Vec<(crate::pdfext::DestId, Option<Vec<u8>>, String)>,
+}
+
+/// A bead of an article thread, in TeX coordinates.
+struct Bead {
+    id: crate::pdfext::DestId,
+    attr: Option<Vec<u8>>,
+    rect: [Scaled; 4],
+}
+
+/// The thread begun by the last \pdfstartthread (pdfTeX's `pdf_thread_wd` and so on).
+struct ThreadCur {
+    wd: Scaled,
+    ht: Scaled,
+    dp: Scaled,
+    id: crate::pdfext::DestId,
+    level: i32,
 }
 
 /// Content-stream builder for a page or form (pdfTeX's `pdf_hlist_out` and `pdf_vlist_out`).
@@ -535,6 +553,8 @@ struct Out<'a> {
     fonts: &'a [Font],
     #[allow(dead_code)]
     objs: &'a HashMap<i32, crate::pdfext::PdfObj>,
+    /// Resource-name numbers of forms and images.
+    names: &'a HashMap<i32, i32>,
     c: String,
     in_text: bool,
     cur_font: Option<usize>,
@@ -556,13 +576,19 @@ struct Out<'a> {
     running_links: bool,
     link_margin: Scaled,
     dest_margin: Scaled,
+    thread_margin: Scaled,
+    beads: Vec<Bead>,
+    /// The bead that \pdfendthread finishes, and the open thread.
+    last_bead: Option<usize>,
+    thread: Option<ThreadCur>,
 }
 
 impl<'a> Out<'a> {
-    fn new(fonts: &'a [Font], objs: &'a HashMap<i32, crate::pdfext::PdfObj>, ox: f64, oy: f64) -> Out<'a> {
+    fn new(fonts: &'a [Font], st: &'a crate::pdfext::PdfState, ox: f64, oy: f64) -> Out<'a> {
         Out {
             fonts,
-            objs,
+            objs: &st.objs,
+            names: &st.xobj_names,
             c: String::with_capacity(8192),
             in_text: false,
             cur_font: None,
@@ -581,6 +607,10 @@ impl<'a> Out<'a> {
             running_links: true,
             link_margin: 0,
             dest_margin: 0,
+            thread_margin: 0,
+            beads: Vec::new(),
+            last_bead: None,
+            thread: None,
         }
     }
 
@@ -758,7 +788,8 @@ impl<'a> Out<'a> {
         num(&mut self.c, x);
         self.c.push(' ');
         num(&mut self.c, y);
-        let _ = writeln!(self.c, " cm /{name}{n} Do Q");
+        let k = self.names.get(&n).copied().unwrap_or(n);
+        let _ = writeln!(self.c, " cm /{name}{k} Do Q");
         if !self.xobjects.contains(&n) {
             self.xobjects.push(n);
         }
@@ -791,7 +822,7 @@ impl<'a> Out<'a> {
                 let r = self.rect(b, x, y, h, v, *width, *height, *depth, 0);
                 self.annots.push(Annot { obj: Some(*n), rect: r, kind: AnnotKind::Plain(data.bytes().to_vec()) });
             }
-            Whatsit::PdfStartLink { n, width, height, depth, attr, action, user } => {
+            Whatsit::PdfStartLink { n, width, height, depth, attr, action, user, .. } => {
                 let r = self.rect(b, x, y, h, v, *width, *height, *depth, self.link_margin);
                 let kind = AnnotKind::Link { attr: attr.as_ref().map(|a| a.bytes().to_vec()), action: action.bytes().to_vec(), user: *user };
                 self.annots.push(Annot { obj: Some(*n), rect: r, kind });
@@ -806,6 +837,23 @@ impl<'a> Out<'a> {
                     user: *user,
                 });
             }
+            Whatsit::PdfThread { start, width, height, depth, attr, id } => {
+                if *start {
+                    self.thread = Some(ThreadCur { wd: *width, ht: *height, dp: *depth, id: id.clone(), level: self.cur_s });
+                }
+                let rect = self.rect(b, x, y, h, v, *width, *height, *depth, self.thread_margin);
+                self.beads.push(Bead { id: id.clone(), attr: attr.as_ref().map(|a| a.bytes().to_vec()), rect });
+                self.last_bead = Some(self.beads.len() - 1);
+            }
+            Whatsit::PdfEndThread => {
+                // pdfTeX's `end_thread`: a bead of running depth ends here.
+                if let (Some(t), Some(i)) = (&self.thread, self.last_bead) {
+                    if t.dp == NULL_FLAG {
+                        self.beads[i].rect[3] = v + self.thread_margin;
+                    }
+                }
+                self.last_bead = None;
+            }
             Whatsit::PdfEndLink => {
                 if let Some(l) = self.links.pop() {
                     if l.width == NULL_FLAG {
@@ -813,7 +861,7 @@ impl<'a> Out<'a> {
                     }
                 }
             }
-            Whatsit::PdfDest { n, kind, zoom, width, height, depth } => {
+            Whatsit::PdfDest { n, kind, zoom, width, height, depth, .. } => {
                 let px = |o: &Self, h: Scaled| {
                     let mut t = String::new();
                     num(&mut t, o.x(h));
@@ -986,6 +1034,15 @@ impl<'a> Out<'a> {
         let mut cur_v = cur_v - b.height;
         let top_edge = cur_v;
         self.cur_s += 1;
+        // A thread begun in an earlier box at this level continues here.
+        if let (Some(_), Some(t)) = (self.last_bead, &self.thread) {
+            if t.dp == NULL_FLAG && t.level == self.cur_s {
+                let (id, wd, ht, dp) = (t.id.clone(), t.wd, t.ht, t.dp);
+                let rect = self.rect(b, left_edge, top_edge + b.height, left_edge, top_edge, wd, ht, dp, self.thread_margin);
+                self.beads.push(Bead { id, attr: None, rect });
+                self.last_bead = Some(self.beads.len() - 1);
+            }
+        }
         for p in &b.list {
             match p {
                 Node::HList(bx) | Node::VList(bx) => {
@@ -1083,21 +1140,27 @@ impl<'a> Out<'a> {
         self.cur_s -= 1;
     }
 
+    /// A rectangle in TeX coordinates as a PDF array.
+    fn pdf_rect(&self, r: &[Scaled; 4]) -> String {
+        let mut s = String::from("[");
+        num(&mut s, self.x(r[0]));
+        s.push(' ');
+        num(&mut s, self.y(r[3]));
+        s.push(' ');
+        num(&mut s, self.x(r[2]));
+        s.push(' ');
+        num(&mut s, self.y(r[1]));
+        s.push(']');
+        s
+    }
+
     /// Finishes the stream and the annotation dictionaries.
     fn finish(mut self) -> (String, Rendered) {
         self.end_text();
         let mut annots = Vec::new();
         for a in &self.annots {
             let mut d = String::from("<< /Type /Annot\n");
-            let mut rect = String::from("/Rect [");
-            num(&mut rect, self.x(a.rect[0]));
-            rect.push(' ');
-            num(&mut rect, self.y(a.rect[3]));
-            rect.push(' ');
-            num(&mut rect, self.x(a.rect[2]));
-            rect.push(' ');
-            num(&mut rect, self.y(a.rect[1]));
-            rect.push_str("]\n");
+            let rect = format!("/Rect {}\n", self.pdf_rect(&a.rect));
             match &a.kind {
                 AnnotKind::Plain(data) => {
                     d.push_str(&String::from_utf8_lossy(data));
@@ -1123,9 +1186,84 @@ impl<'a> Out<'a> {
             d.push_str(">>");
             annots.push((a.obj, d));
         }
-        let r = Rendered { used_fonts: self.used, xobjects: self.xobjects, annots, dests: self.dests };
+        let beads = self.beads.iter().map(|bd| (bd.id.clone(), bd.attr.clone(), self.pdf_rect(&bd.rect))).collect();
+        let r = Rendered { used_fonts: self.used, xobjects: self.xobjects, annots, dests: self.dests, beads };
         (self.c, r)
     }
+}
+
+/// pdfTeX's "Output article threads": each thread with its ring of beads, and
+/// a stand-in for each thread an action names that no page has. Returns the
+/// object number of the /Threads array, or 0 when there are no threads.
+fn write_threads(
+    w: &mut Writer,
+    st: &crate::pdfext::PdfState,
+    beads: Vec<(crate::pdfext::DestId, Option<Vec<u8>>, usize, String)>,
+    page_ids: &[(usize, usize, Scaled, Scaled, Vec<usize>, Vec<i32>)],
+    warnings: &mut Vec<String>,
+) -> usize {
+    use crate::pdfext::DestId;
+    let mut order: Vec<DestId> = Vec::new();
+    let mut by: HashMap<DestId, Vec<(Option<Vec<u8>>, usize, String)>> = HashMap::new();
+    for (id, attr, pid, rect) in beads {
+        if !by.contains_key(&id) {
+            order.push(id.clone());
+        }
+        by.entry(id).or_default().push((attr, pid, rect));
+    }
+    let mut named: Vec<(&DestId, &i32)> = st.threads.iter().filter(|(id, _)| !by.contains_key(*id)).collect();
+    named.sort_by_key(|(_, n)| **n);
+    if order.is_empty() && named.is_empty() {
+        return 0;
+    }
+    let title = |id: &DestId| match id {
+        DestId::Num(n) => n.to_string(),
+        DestId::Name(s) => String::from_utf8_lossy(s).into_owned(),
+    };
+    let mut list = Vec::new();
+    for id in &order {
+        let t = match st.threads.get(id) {
+            Some(&n) => n as usize,
+            None => w.alloc(),
+        };
+        let bs = &by[id];
+        let ids: Vec<usize> = bs.iter().map(|_| w.alloc()).collect();
+        let last_attr = bs.iter().rev().find_map(|b| b.0.clone());
+        let info = match last_attr {
+            Some(a) => String::from_utf8_lossy(&a).into_owned(),
+            None => format!("/I << /Title ({}) >>", title(id)),
+        };
+        w.obj(t, &format!("<< {info} /F {} 0 R >>", ids[0]));
+        let n = ids.len();
+        for (i, (_, pid, rect)) in bs.iter().enumerate() {
+            let head = if i == 0 { format!("/T {t} 0 R ") } else { String::new() };
+            w.obj(ids[i], &format!("<< {head}/V {} 0 R /N {} 0 R /P {pid} 0 R /R {rect} >>", ids[(i + n - 1) % n], ids[(i + 1) % n]));
+        }
+        list.push(t);
+    }
+    // Threads that an action names but no page has (pdfTeX's `pdf_fix_thread`).
+    if let Some(&(pid, _, pw, ph, _, _)) = page_ids.first() {
+        for (id, &t) in named {
+            let shown = match id {
+                DestId::Num(n) => format!("num{n}"),
+                DestId::Name(s) => format!("name{{{}}}", String::from_utf8_lossy(s)),
+            };
+            warnings.push(format!("pdfTeX warning (thread): destination {shown} has been referenced but does not exist, replaced by a fixed one"));
+            let a = w.alloc();
+            let mut r = String::from("[0 0 ");
+            num(&mut r, bp(pw));
+            r.push(' ');
+            num(&mut r, bp(ph));
+            r.push(']');
+            w.obj(a, &format!("<< /T {t} 0 R /V {a} 0 R /N {a} 0 R /P {pid} 0 R /R {r} >>"));
+            w.obj(t as usize, &format!("<< /I << /Title ({}) >> /F {a} 0 R >>", title(id)));
+            list.push(t as usize);
+        }
+    }
+    let arr = w.alloc();
+    let refs: Vec<String> = list.iter().map(|t| format!("{t} 0 R")).collect();
+    w.obj(arr, &format!("[{}]", refs.join(" ")));
+    arr
 }
 
 fn vet(x: f64) -> f64 {
@@ -1157,6 +1295,7 @@ pub struct DocInfo<'a> {
     pub pages_attr: Vec<u8>,
     pub link_margin: Scaled,
     pub dest_margin: Scaled,
+    pub thread_margin: Scaled,
     pub compress: bool,
     /// `\pdfpkresolution` and `\pdfpkmode`, for METAFONT fonts.
     pub pk_resolution: i32,
@@ -1166,9 +1305,10 @@ pub struct DocInfo<'a> {
 /// Content stream for one page, plus what else it produced.
 fn render_page(pg: &ShippedPage, fonts: &[Font], doc: &DocInfo) -> (Vec<u8>, Rendered) {
     let (_, ph) = page_size(pg);
-    let mut out = Out::new(fonts, &doc.pdf.objs, bp(pg.h_offset), bp(ph) - bp(pg.v_offset));
+    let mut out = Out::new(fonts, doc.pdf, bp(pg.h_offset), bp(ph) - bp(pg.v_offset));
     out.link_margin = doc.link_margin;
     out.dest_margin = doc.dest_margin;
+    out.thread_margin = doc.thread_margin;
     if let Some(p) = &pg.pdf {
         if p.mag != 1000 && p.mag > 0 {
             let m = p.mag as f64 / 1000.0;
@@ -1239,11 +1379,20 @@ fn has(s: &[u8], key: &str) -> bool {
     s.windows(key.len()).any(|w| w == key.as_bytes())
 }
 
+/// What writing the PDF produced besides its bytes.
+pub struct PdfResult {
+    pub data: Vec<u8>,
+    /// The font files embedded, in order, which pdfTeX lists in the log as `<file>`.
+    pub files: Vec<String>,
+    /// A warning for each font that could not be embedded, so that the log says
+    /// the PDF does not look as it should, and pdfTeX's warnings from the end of the run.
+    pub warnings: Vec<String>,
+}
+
 /// Writes all shipped pages as a PDF document.
-/// Writes the PDF. Also returns a warning for each font it could not embed,
-/// so that the log says the PDF does not look as it should.
-pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> (Vec<u8>, Vec<String>) {
+pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> PdfResult {
     let mut warnings = Vec::new();
+    let mut files = Vec::new();
     // Virtual fonts bring the real fonts they draw with.
     let with_vf = crate::vf::attach(fonts, finder);
     let fonts: &[Font] = with_vf.as_deref().unwrap_or(fonts);
@@ -1253,11 +1402,12 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     w.buf.extend_from_slice(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8\n");
     let catalog = w.alloc();
     let pages_id = w.alloc();
-    let font_ids: Vec<usize> = (0..fonts.len()).map(|_| w.alloc()).collect();
+    let font_ids: Vec<usize> = (0..fonts.len()).map(|f| st.font_objs.get(&f).map_or_else(|| w.alloc(), |&n| n as usize)).collect();
     // Page content streams are independent, so build and compress them in parallel.
     let rendered = render_pages(pages, fonts, doc);
     let mut used = vec![CharSet::default(); fonts.len()];
     let mut page_ids = Vec::new();
+    let mut all_beads = Vec::new();
     let mut all_dests: Vec<(i32, String)> = Vec::new();
     for (pg, (data, r)) in pages.iter().zip(rendered) {
         for (a, b) in used.iter_mut().zip(&r.used_fonts) {
@@ -1282,6 +1432,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         for d in r.dests {
             all_dests.push((d.obj, format!("[{pid} 0 R {}]", d.spec)));
         }
+        for (id, attr, rect) in r.beads {
+            all_beads.push((id, attr, pid, rect));
+        }
         page_ids.push((pid, cid, pw, ph, annot_ids, r.xobjects));
     }
     // Forms render like pages, each with its own resources.
@@ -1290,7 +1443,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     objnums.sort();
     for &n in &objnums {
         if let Some(crate::pdfext::PdfObj::XForm { b, width, height, depth, .. }) = st.objs.get(n) {
-            let mut out = Out::new(fonts, &st.objs, 0.0, bp(*height + *depth));
+            let mut out = Out::new(fonts, st, 0.0, bp(*height + *depth));
             match &**b {
                 Node::VList(bx) => out.vlist_out(bx, 0, bx.height),
                 Node::HList(bx) => out.hlist_out(bx, 0, bx.height),
@@ -1363,8 +1516,12 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             let res = if doc.pk_resolution > 0 { doc.pk_resolution } else { 600 };
             let mode = if doc.pk_mode.is_empty() { "ljfour" } else { &doc.pk_mode };
             let dpi = (res as f64 * font.size as f64 / font.dsize.max(1) as f64).round() as i32;
-            let glyphs = crate::pk::find_pk(finder, &name, dpi, res, mode).and_then(|p| std::fs::read(p).ok()).and_then(|d| crate::pk::parse(&d));
+            let pk = crate::pk::find_pk(finder, &name, dpi, res, mode);
+            let glyphs = pk.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| crate::pk::parse(&d));
             if let Some(glyphs) = glyphs {
+                if let Some(p) = pk {
+                    files.push((name.clone(), p.display().to_string()));
+                }
                 write_type3(&mut w, font_ids[f], font, &glyphs, &used[f], dpi, compress);
                 continue;
             }
@@ -1380,6 +1537,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 let chars = file_chars.get(&key).copied().unwrap_or_default();
                 match font_program(&path, compress, &chars, &ps, enc, e.slant, e.extend) {
                     Some((dict, data, bbox, tagged)) => {
+                        files.push((name.clone(), path.display().to_string()));
                         let id = w.alloc();
                         w.raw_stream(id, &dict, &data, compress);
                         file_cache.insert(key.clone(), (id, bbox, tagged.clone()));
@@ -1444,7 +1602,8 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         let mut s = String::from(" /XObject << ");
         for n in list {
             let name = if matches!(st.objs.get(n), Some(crate::pdfext::PdfObj::XImage(_))) { "Im" } else { "Fm" };
-            let _ = write!(s, "/{name}{n} {n} 0 R ");
+            let k = st.xobj_names.get(n).copied().unwrap_or(*n);
+            let _ = write!(s, "/{name}{k} {n} 0 R ");
         }
         s.push_str(">>");
         s
@@ -1646,7 +1805,11 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     }
     pd.push_str(">>");
     w.obj(pages_id, &pd);
+    let threads_obj = write_threads(&mut w, st, all_beads, &page_ids, &mut warnings);
     let mut cat = format!("<< /Type /Catalog /Pages {pages_id} 0 R ");
+    if threads_obj != 0 {
+        let _ = write!(cat, "/Threads {threads_obj} 0 R ");
+    }
     if outlines_root != 0 {
         let _ = write!(cat, "/Outlines {outlines_root} 0 R ");
     }
@@ -1723,7 +1886,10 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     }
     let mut seen = std::collections::HashSet::new();
     warnings.retain(|warning| seen.insert(warning.clone()));
-    (w.buf, warnings)
+    // pdfTeX writes fonts in the order of their names.
+    files.sort();
+    let files = files.into_iter().map(|(_, f)| f).collect();
+    PdfResult { data: w.buf, files, warnings }
 }
 
 /// Objects already copied from included PDF files: (file, object) to id.

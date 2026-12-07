@@ -84,11 +84,11 @@ pub enum Whatsit {
     /// Rule dimensions are `NULL_FLAG` when running (taken from the enclosing box).
     PdfAnnot { n: i32, width: Scaled, height: Scaled, depth: Scaled, data: PdfData },
     /// `user` when the action is `user {...}` text, which then includes /Subtype and /A.
-    PdfStartLink { n: i32, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, action: PdfData, user: bool },
+    PdfStartLink { n: i32, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, action: PdfData, user: bool, shown: Vec<(Vec<u8>, bool)> },
     PdfEndLink,
     /// `n` is the destination's object number; `kind` is a `PDF_DEST_*` code.
-    PdfDest { n: i32, kind: u8, zoom: Option<i32>, width: Scaled, height: Scaled, depth: Scaled },
-    PdfThread { start: bool, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, id: PdfData },
+    PdfDest { n: i32, id: crate::pdfext::DestId, kind: u8, zoom: Option<i32>, width: Scaled, height: Scaled, depth: Scaled },
+    PdfThread { start: bool, width: Scaled, height: Scaled, depth: Scaled, attr: Option<PdfData>, id: crate::pdfext::DestId },
     PdfEndThread,
     PdfSavePos,
     PdfSnapRefPoint,
