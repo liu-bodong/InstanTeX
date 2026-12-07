@@ -27,7 +27,7 @@ What works today:
 
 Not done yet:
 
-- font re-encoding (`.enc`), PDF image inclusion
+- font re-encoding (`.enc`), virtual fonts (`.vf`, used by Times and most PostScript font packages), PDF image inclusion; fonts it cannot embed get an `InstanTeX warning:` line in the log
 - TeX--XeT (`\beginL` and friends), `\savinghyphcodes` and `\pdfshellescape`
 
 ## Correctness

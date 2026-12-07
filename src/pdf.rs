@@ -1158,7 +1158,10 @@ fn has(s: &[u8], key: &str) -> bool {
 }
 
 /// Writes all shipped pages as a PDF document.
-pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
+/// Writes the PDF. Also returns a warning for each font it could not embed,
+/// so that the log says the PDF does not look as it should.
+pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> (Vec<u8>, Vec<String>) {
+    let mut warnings = Vec::new();
     // Virtual fonts bring the real fonts they draw with.
     let with_vf = crate::vf::attach(fonts, finder);
     let fonts: &[Font] = with_vf.as_deref().unwrap_or(fonts);
@@ -1268,6 +1271,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 write_type3(&mut w, font_ids[f], font, &glyphs, &used[f], dpi, compress);
                 continue;
             }
+            warnings.push(format!("font {name} could not be found or embedded"));
         }
         let enc = entry.and_then(|e| e.enc.as_ref()).and_then(|n| encodings.get(n)).and_then(|e| e.as_ref());
         if let Some(e) = entry.filter(|e| e.pfb.is_some()) {
@@ -1614,7 +1618,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         w.buf.extend_from_slice(b"trailer\n<< ");
         w.buf.extend_from_slice(tr.as_bytes());
     }
-    w.buf
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|warning| seen.insert(warning.clone()));
+    (w.buf, warnings)
 }
 
 /// Objects already copied from included PDF files: (file, object) to id.

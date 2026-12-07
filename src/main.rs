@@ -306,7 +306,11 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
             pk_mode,
         };
-        let data = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        let (data, warnings) = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
+        // In the log, so editors can tell that the PDF does not look as it should.
+        for warning in warnings {
+            e.print_nl(&format!("InstanTeX warning: {warning}."));
+        }
         pdf_bytes = data.len();
         if timing {
             eprintln!("pdf {:?}", t0.elapsed());
