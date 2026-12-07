@@ -26,24 +26,37 @@ pub const ACC_KERN: u8 = 2;
 pub const BEFORE: u8 = 0;
 pub const AFTER: u8 = 1;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default)]
 pub struct Glue {
     pub width: Scaled,
     pub stretch: Scaled,
     pub shrink: Scaled,
     pub stretch_order: u8,
     pub shrink_order: u8,
+    /// TeX tells its shared `zero_glue` spec from a zero spec built by
+    /// `scan_glue`, `math_glue` or an expression by pointer: `\hskip0pt` shows
+    /// as a space in `short_display` and is no `cp_skipable` node, while
+    /// `\hskip\z@skip` is neither. This marks the latter kind; assignments
+    /// clear it (`trap_zero_glue`). Equality ignores it.
+    pub own_spec: bool,
 }
 
+impl PartialEq for Glue {
+    fn eq(&self, o: &Glue) -> bool {
+        (self.width, self.stretch, self.shrink, self.stretch_order, self.shrink_order) == (o.width, o.stretch, o.shrink, o.stretch_order, o.shrink_order)
+    }
+}
+impl Eq for Glue {}
+
 impl Glue {
-    pub const ZERO: Glue = Glue { width: 0, stretch: 0, shrink: 0, stretch_order: 0, shrink_order: 0 };
-    pub const FIL: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0, stretch_order: FIL, shrink_order: 0 };
-    pub const FILL: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0, stretch_order: FILL, shrink_order: 0 };
-    pub const SS: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0x10000, stretch_order: FIL, shrink_order: FIL };
-    pub const FIL_NEG: Glue = Glue { width: 0, stretch: -0x10000, shrink: 0, stretch_order: FIL, shrink_order: 0 };
-    /// TeX treats glue that is all zero as `zero_glue` (§1229 `trap_zero_glue`).
+    pub const ZERO: Glue = Glue { width: 0, stretch: 0, shrink: 0, stretch_order: 0, shrink_order: 0, own_spec: false };
+    pub const FIL: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0, stretch_order: FIL, shrink_order: 0, own_spec: false };
+    pub const FILL: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0, stretch_order: FILL, shrink_order: 0, own_spec: false };
+    pub const SS: Glue = Glue { width: 0, stretch: 0x10000, shrink: 0x10000, stretch_order: FIL, shrink_order: FIL, own_spec: false };
+    pub const FIL_NEG: Glue = Glue { width: 0, stretch: -0x10000, shrink: 0, stretch_order: FIL, shrink_order: 0, own_spec: false };
+    /// Whether this is TeX's shared `zero_glue` (see `own_spec`).
     pub fn is_zero(&self) -> bool {
-        self.width == 0 && self.stretch == 0 && self.shrink == 0
+        self.width == 0 && self.stretch == 0 && self.shrink == 0 && !self.own_spec
     }
 }
 

@@ -39,6 +39,7 @@ impl Raw for usize {
     }
 }
 
+// eqtb glue: assignments went through trap_zero_glue, so own_spec need not be kept.
 impl Raw for crate::node::Glue {
     const SIZE: usize = 14;
     fn put(self, out: &mut Vec<u8>) {
@@ -49,7 +50,7 @@ impl Raw for crate::node::Glue {
         out.push(self.shrink_order);
     }
     fn get(b: &[u8]) -> Self {
-        crate::node::Glue { width: i32::get(&b[0..4]), stretch: i32::get(&b[4..8]), shrink: i32::get(&b[8..12]), stretch_order: b[12], shrink_order: b[13] }
+        crate::node::Glue { width: i32::get(&b[0..4]), stretch: i32::get(&b[4..8]), shrink: i32::get(&b[8..12]), stretch_order: b[12], shrink_order: b[13], own_spec: false }
     }
 }
 

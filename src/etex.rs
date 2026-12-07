@@ -511,7 +511,7 @@ impl Engine {
         }
         self.arith_error = a;
         if l0 >= GLUE_VAL {
-            self.cur_glue = e;
+            self.cur_glue = Glue { own_spec: true, ..e };
         } else {
             self.cur_val = e.width;
         }

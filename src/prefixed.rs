@@ -940,7 +940,7 @@ impl Engine {
 }
 
 pub fn trap_zero_glue(g: Glue) -> Glue {
-    if g.is_zero() {
+    if g.width == 0 && g.stretch == 0 && g.shrink == 0 {
         Glue::ZERO
     } else {
         g

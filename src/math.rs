@@ -319,6 +319,7 @@ impl Engine {
             shrink: if g.shrink_order == NORMAL { mu_mult(g.shrink) } else { g.shrink },
             stretch_order: g.stretch_order,
             shrink_order: g.shrink_order,
+            own_spec: true,
         }
     }
 

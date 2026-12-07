@@ -568,7 +568,7 @@ impl Engine {
 
     fn font_space_glue(&self, f: usize) -> Glue {
         let font = &self.fonts[f];
-        Glue { width: font.param(2), stretch: font.param(3), shrink: font.param(4), stretch_order: 0, shrink_order: 0 }
+        Glue { width: font.param(2), stretch: font.param(3), shrink: font.param(4), ..Glue::ZERO }
     }
 
     fn append_normal_space(&mut self) {

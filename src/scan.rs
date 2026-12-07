@@ -437,6 +437,7 @@ impl Engine {
                 g.width = -g.width;
                 g.stretch = -g.stretch;
                 g.shrink = -g.shrink;
+                g.own_spec = true;
             } else {
                 self.cur_val = -self.cur_val;
             }
@@ -708,7 +709,7 @@ impl Engine {
                 self.cur_val = -self.cur_val;
             }
         }
-        let mut q = Glue { width: self.cur_val, ..Glue::ZERO };
+        let mut q = Glue { width: self.cur_val, own_spec: true, ..Glue::ZERO };
         if self.scan_keyword("plus") {
             self.scan_dimen(mu, true, false);
             q.stretch = self.cur_val;

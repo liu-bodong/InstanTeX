@@ -36,5 +36,12 @@ by two ems from the left margin, which exercises the par shape code path.
 paragraph should come out one line longer than it otherwise would, given enough
 stretchability in the interword glue to make it feasible to do so.
 
+% A zero skip built by \hskip shows as a space in a box display, unlike the
+% shared zero glue that \hskip\z@skip-style registers and assignments give.
+\skip0=0pt
+\setbox0\hbox{\hskip0pt A\hskip\skip0 B\hskip-\skip0 C$\mskip0mu$}\showbox0
+\hbox to 1pt{\hskip0pt Overfull\hskip\skip0 box}
+\leftskip=0pt plus 0pt \noindent\hbox to 3in{}\hbox to 3in{}\par \leftskip=0pt
+
 \showlists
 \bye
