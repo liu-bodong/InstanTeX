@@ -1,6 +1,7 @@
 //! PDF back end: walks shipped boxes the way `hlist_out`/`vlist_out` do
 //! (tex.web §619–§637) and writes text, rules and embedded Type 1 fonts.
 
+use crate::t1subset::CharSet;
 use crate::arith::{Scaled, NULL_FLAG};
 use crate::files::FileFinder;
 use crate::node::*;
@@ -102,13 +103,17 @@ struct Type1 {
 /// A Type 1 font program ready to embed: its stream dictionary entries, its
 /// (compressed) data and its bounding box. Fonts are the bulk of a small
 /// document's PDF, so compressed programs are kept in the cache directory.
-fn font_program(path: &std::path::Path, compress: bool, w: &mut Writer) -> Option<(String, Vec<u8>, [i32; 4])> {
+///
+/// The program is subset to the glyphs of `chars`; the result's last part is
+/// the font name to use, `ps` with the subset tag.
+fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str) -> Option<(String, Vec<u8>, [i32; 4], String)> {
     let stamp = crate::snapshot::file_stamp(path)?;
-    let key = format!("{}\n{:?}\n{compress}\n", path.display(), stamp);
+    let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
     let cache = crate::files::cache_base().map(|b| {
         use std::hash::{Hash, Hasher};
+        // One file per font, so that it is replaced when the glyphs change.
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut h);
+        (path, compress).hash(&mut h);
         b.join("fonts").join(format!("{:016x}", h.finish()))
     });
     if let Some(c) = &cache {
@@ -116,21 +121,27 @@ fn font_program(path: &std::path::Path, compress: bool, w: &mut Writer) -> Optio
             if let Some(rest) = d.strip_prefix(key.as_bytes()) {
                 if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
                     let head = String::from_utf8_lossy(&rest[..nl]).into_owned();
-                    let mut parts = head.splitn(5, ' ');
+                    let mut parts = head.splitn(6, ' ');
                     let bbox = [(); 4].map(|_| parts.next().and_then(|x| x.parse().ok()).unwrap_or(0));
-                    if let Some(dict) = parts.next() {
-                        return Some((dict.to_string(), rest[nl + 1..].to_vec(), bbox));
+                    if let (Some(name), Some(dict)) = (parts.next(), parts.next()) {
+                        return Some((dict.to_string(), rest[nl + 1..].to_vec(), bbox, name.to_string()));
                     }
                 }
             }
         }
     }
     let t1 = read_pfb(&std::fs::read(path).ok()?)?;
-    let dict = format!("/Length1 {} /Length2 {} /Length3 {}", t1.l1, t1.l2, t1.l3);
-    let data = if compress { deflate(w.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::fast(), true)), &t1.data) } else { t1.data };
+    let tag = crate::t1subset::subset_tag(ps, chars);
+    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag) {
+        Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
+        None => (t1.data, t1.l1, t1.l2, t1.l3, ps.to_string()),
+    };
+    let dict = format!("/Length1 {l1} /Length2 {l2} /Length3 {l3}");
+    // Compressed hard: the result is cached.
+    let data = if compress { deflate(&mut flate2::Compress::new(flate2::Compression::best(), true), &prog) } else { prog };
     if let Some(c) = &cache {
         let mut out = key.into_bytes();
-        out.extend_from_slice(format!("{} {} {} {} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3]).as_bytes());
+        out.extend_from_slice(format!("{} {} {} {} {name} {dict}\n", t1.bbox[0], t1.bbox[1], t1.bbox[2], t1.bbox[3]).as_bytes());
         out.extend_from_slice(&data);
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -140,7 +151,7 @@ fn font_program(path: &std::path::Path, compress: bool, w: &mut Writer) -> Optio
             let _ = std::fs::rename(&tmp, c);
         }
     }
-    Some((dict, data, t1.bbox))
+    Some((dict, data, t1.bbox, name))
 }
 
 fn read_pfb(bytes: &[u8]) -> Option<Type1> {
@@ -184,12 +195,97 @@ fn read_pfb(bytes: &[u8]) -> Option<Type1> {
     Some(Type1 { data, l1, l2, l3, bbox })
 }
 
+/// The character range a font's /Widths covers: the used characters only,
+/// as pdfTeX writes it.
+fn used_range(font: &Font, chars: &CharSet) -> (u16, u16) {
+    let lo = chars.iter().next().map_or(font.bc, |c| (c as u16).max(font.bc));
+    let hi = chars.iter().last().map_or(font.ec, |c| (c as u16).min(font.ec));
+    if lo > hi { (font.bc, font.ec) } else { (lo, hi) }
+}
+
+/// A Type 3 font made of a PK font's bitmaps, with the glyphs in `chars`.
+/// Glyph space is a thousandth of the font size, as for Type 1 fonts, so
+/// /Widths are the same.
+fn write_type3(w: &mut Writer, id: usize, font: &Font, glyphs: &[Option<crate::pk::Glyph>], chars: &CharSet, dpi: i32, compress: bool) {
+    // glyph space units per pixel
+    let px = 1000.0 * 72.0 / dpi as f64 / bp(font.size).max(1e-9);
+    let mut procs = String::new();
+    let mut diffs = String::new();
+    let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for c in chars.iter() {
+        let Some(g) = glyphs.get(c as usize).and_then(|g| g.as_ref()) else { continue };
+        let c16 = c as u16;
+        let wx = if font.char_exists(c16) { font.char_width(c16) as f64 / font.size.max(1) as f64 * 1000.0 } else { 0.0 };
+        let llx = -g.hoff as f64 * px;
+        let ury = (g.voff + 1) as f64 * px;
+        let lly = ury - g.h as f64 * px;
+        let urx = llx + g.w as f64 * px;
+        let mut s = String::new();
+        for v in [wx, 0.0, llx, lly, urx, ury] {
+            num(&mut s, v);
+            s.push(' ');
+        }
+        s.push_str("d1\n");
+        let mut data = s.into_bytes();
+        if g.w > 0 && g.h > 0 {
+            let mut m = String::from("q ");
+            for v in [g.w as f64 * px, 0.0, 0.0, g.h as f64 * px, llx, lly] {
+                num(&mut m, v);
+                m.push(' ');
+            }
+            let _ = write!(m, "cm\nBI /W {} /H {} /IM true /BPC 1 /D [1 0] ID ", g.w, g.h);
+            data.extend_from_slice(m.as_bytes());
+            data.extend_from_slice(&g.bits);
+            data.extend_from_slice(b"\nEI Q");
+            bbox = [bbox[0].min(llx), bbox[1].min(lly), bbox[2].max(urx), bbox[3].max(ury)];
+        }
+        let pid = w.alloc();
+        w.stream(pid, "", &data, compress);
+        let _ = write!(procs, "/a{c} {pid} 0 R ");
+        let _ = write!(diffs, "{c} /a{c} ");
+    }
+    if bbox[0] > bbox[2] {
+        bbox = [0.0; 4];
+    }
+    let (bc, ec) = used_range(font, chars);
+    let mut widths = String::new();
+    for c in bc..=ec {
+        let wd = if font.char_exists(c) { font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0 } else { 0.0 };
+        num(&mut widths, wd);
+        widths.push(' ');
+    }
+    let mut bb = String::new();
+    for v in bbox {
+        num(&mut bb, v.round());
+        bb.push(' ');
+    }
+    w.obj(
+        id,
+        &format!(
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [{}] /Resources << >> /FirstChar {} /LastChar {} /Widths [{}] /Encoding << /Type /Encoding /Differences [{}] >> /CharProcs << {}>> >>",
+            bb.trim_end(),
+            bc,
+            ec,
+            widths.trim_end(),
+            diffs.trim_end(),
+            procs
+        ),
+    );
+}
+
 struct Writer {
     buf: Vec<u8>,
     offsets: Vec<usize>,
     /// One compressor for every stream: setting one up clears large tables.
     z: Option<flate2::Compress>,
+    /// Objects waiting to go into an object stream (PDF 1.5), when used.
+    pending: Option<Vec<(usize, String)>>,
+    /// Where each object went: (object stream id, index), for those in one.
+    in_stream: Vec<Option<(usize, usize)>>,
 }
+
+/// Marks an object that is in an object stream, in `Writer::offsets`.
+const IN_STREAM: usize = usize::MAX;
 
 impl Writer {
     fn alloc(&mut self) -> usize {
@@ -201,13 +297,38 @@ impl Writer {
         let _ = IoWrite::write_fmt(&mut self.buf, format_args!( "{id} 0 obj\n"));
     }
     fn obj(&mut self, id: usize, body: &str) {
+        if let Some(p) = self.pending.as_mut() {
+            self.offsets[id - 1] = IN_STREAM;
+            p.push((id, body.to_string()));
+            return;
+        }
         self.begin(id);
         self.buf.extend_from_slice(body.as_bytes());
         self.buf.extend_from_slice(b"\nendobj\n");
     }
     fn stream(&mut self, id: usize, dict: &str, data: &[u8], compress: bool) {
-        let data = if compress { deflate(self.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::fast(), true)), data) } else { data.to_vec() };
+        let data = if compress { deflate(self.z.get_or_insert_with(|| flate2::Compress::new(flate2::Compression::default(), true)), data) } else { data.to_vec() };
         self.raw_stream(id, dict, &data, compress);
+    }
+    /// Writes the pending objects into object streams of up to 100 objects,
+    /// as pdfTeX does.
+    fn flush_object_streams(&mut self) {
+        let Some(objs) = self.pending.take() else { return };
+        self.in_stream.resize(self.offsets.len() + objs.len().div_ceil(100) + 1, None);
+        for chunk in objs.chunks(100) {
+            let sid = self.alloc();
+            let mut head = String::new();
+            let mut body = String::new();
+            for (i, (id, o)) in chunk.iter().enumerate() {
+                let _ = write!(head, "{id} {} ", body.len());
+                body.push_str(o);
+                body.push('\n');
+                self.in_stream[id - 1] = Some((sid, i));
+            }
+            let first = head.len();
+            head.push_str(&body);
+            self.stream(sid, &format!("/Type /ObjStm /N {} /First {first}", chunk.len()), head.as_bytes(), true);
+        }
     }
     /// Writes a stream whose data is already encoded (deflated when `compressed`).
     fn raw_stream(&mut self, id: usize, dict: &str, data: &[u8], compressed: bool) {
@@ -256,7 +377,7 @@ struct DestOut {
 /// What rendering a page or form produces besides the content stream.
 #[derive(Default)]
 struct Rendered {
-    used_fonts: Vec<bool>,
+    used_fonts: Vec<CharSet>,
     xobjects: Vec<i32>,
     annots: Vec<(Option<i32>, String)>,
     dests: Vec<DestOut>,
@@ -274,7 +395,7 @@ struct Out<'a> {
     /// PDF's idea of the current text x (bp), and the baseline y (bp) of the open run.
     pdf_x: f64,
     pdf_y: f64,
-    used: Vec<bool>,
+    used: Vec<CharSet>,
     /// TeX origin in PDF coordinates (bp).
     ox: f64,
     oy: f64,
@@ -299,7 +420,7 @@ impl<'a> Out<'a> {
             in_tj: false,
             pdf_x: 0.0,
             pdf_y: f64::NAN,
-            used: vec![false; fonts.len()],
+            used: vec![CharSet::default(); fonts.len()],
             ox,
             oy,
             cur_s: -1,
@@ -353,9 +474,9 @@ impl<'a> Out<'a> {
             num(&mut self.c, fs);
             self.c.push_str(" Tf\n");
             self.cur_font = Some(f);
-            self.used[f] = true;
             self.pdf_y = f64::NAN;
         }
+        self.used[f].insert(c as u8);
         let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / fs } else { 0.0 };
         if self.in_tj && (self.pdf_y - y).abs() < 1e-6 && adj.abs() < 30000.0 {
             if adj.abs() >= 0.01 {
@@ -859,6 +980,9 @@ pub struct DocInfo<'a> {
     pub link_margin: Scaled,
     pub dest_margin: Scaled,
     pub compress: bool,
+    /// `\pdfpkresolution` and `\pdfpkmode`, for METAFONT fonts.
+    pub pk_resolution: i32,
+    pub pk_mode: String,
 }
 
 /// Content stream for one page, plus what else it produced.
@@ -903,7 +1027,7 @@ fn render_pages(pages: &[ShippedPage], fonts: &[Font], doc: &DocInfo) -> Vec<(Ve
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
     let compress = doc.compress;
     let work = |chunk: &[ShippedPage], doc: &DocInfo| -> Vec<(Vec<u8>, Rendered)> {
-        let mut c = flate2::Compress::new(flate2::Compression::fast(), true);
+        let mut c = flate2::Compress::new(flate2::Compression::default(), true);
         chunk
             .iter()
             .map(|pg| {
@@ -941,19 +1065,19 @@ fn has(s: &[u8], key: &str) -> bool {
 pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
     let st = doc.pdf;
     let compress = doc.compress;
-    let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None };
+    let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None, pending: compress.then(Vec::new), in_stream: Vec::new() };
     w.buf.extend_from_slice(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8\n");
     let catalog = w.alloc();
     let pages_id = w.alloc();
     let font_ids: Vec<usize> = (0..fonts.len()).map(|_| w.alloc()).collect();
     // Page content streams are independent, so build and compress them in parallel.
     let rendered = render_pages(pages, fonts, doc);
-    let mut used = vec![false; fonts.len()];
+    let mut used = vec![CharSet::default(); fonts.len()];
     let mut page_ids = Vec::new();
     let mut all_dests: Vec<(i32, String)> = Vec::new();
     for (pg, (data, r)) in pages.iter().zip(rendered) {
         for (a, b) in used.iter_mut().zip(&r.used_fonts) {
-            *a |= *b;
+            a.union(b);
         }
         let (pw, ph) = page_size(pg);
         let cid = w.alloc();
@@ -990,47 +1114,68 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             }
             let (c, r) = out.finish();
             for (a, b) in used.iter_mut().zip(&r.used_fonts) {
-                *a |= *b;
+                a.union(b);
             }
             form_streams.push((*n, *width, *height + *depth, c, r.xobjects));
         }
     }
     // Fonts
     let map = load_map(finder);
-    let mut file_cache: HashMap<String, (usize, [i32; 4])> = HashMap::new();
+    // Each font file is subset to the characters of every font that uses it.
+    let mut file_chars: HashMap<String, CharSet> = HashMap::new();
+    for (f, font) in fonts.iter().enumerate() {
+        if let Some(pfb) = map.get(String::from_utf8_lossy(&font.name).as_ref()).and_then(|e| e.pfb.clone()) {
+            file_chars.entry(pfb).or_default().union(&used[f]);
+        }
+    }
+    let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
     let mut font_res = String::from("/Font << ");
     for (f, font) in fonts.iter().enumerate() {
-        if !used[f] {
+        if used[f].is_empty() {
             continue;
         }
         let name = String::from_utf8_lossy(&font.name).to_string();
         let _ = write!(font_res, "/F{f} {} 0 R ", font_ids[f]);
         let entry = map.get(&name);
-        let ps = entry.map(|e| e.ps_name.clone()).unwrap_or_else(|| name.to_uppercase());
+        let mut ps = entry.map(|e| e.ps_name.clone()).unwrap_or_else(|| name.to_uppercase());
+        let (bc, ec) = used_range(font, &used[f]);
         let mut widths = String::new();
-        for c in font.bc..=font.ec {
+        for c in bc..=ec {
             let wd = if font.char_exists(c) { font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0 } else { 0.0 };
             num(&mut widths, wd);
             widths.push(' ');
         }
         let mut desc_ref = String::new();
+        if entry.and_then(|e| e.pfb.as_ref()).is_none() {
+            // No Type 1 font: a bitmap font from METAFONT, as pdfTeX does.
+            let res = if doc.pk_resolution > 0 { doc.pk_resolution } else { 600 };
+            let mode = if doc.pk_mode.is_empty() { "ljfour" } else { &doc.pk_mode };
+            let dpi = (res as f64 * font.size as f64 / font.dsize.max(1) as f64).round() as i32;
+            let glyphs = crate::pk::find_pk(finder, &name, dpi, res, mode).and_then(|p| std::fs::read(p).ok()).and_then(|d| crate::pk::parse(&d));
+            if let Some(glyphs) = glyphs {
+                write_type3(&mut w, font_ids[f], font, &glyphs, &used[f], dpi, compress);
+                continue;
+            }
+        }
         if let Some(pfb) = entry.and_then(|e| e.pfb.clone()) {
             let cached = if let Some(c) = file_cache.get(&pfb) {
-                Some(*c)
+                Some(c.clone())
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
-                match font_program(&path, compress, &mut w) {
-                    Some((dict, data, bbox)) => {
+                let chars = file_chars.get(&pfb).copied().unwrap_or_default();
+                match font_program(&path, compress, &chars, &ps) {
+                    Some((dict, data, bbox, tagged)) => {
                         let id = w.alloc();
                         w.raw_stream(id, &dict, &data, compress);
-                        file_cache.insert(pfb.clone(), (id, bbox));
-                        Some((id, bbox))
+                        file_cache.insert(pfb.clone(), (id, bbox, tagged.clone()));
+                        Some((id, bbox, tagged))
                     }
                     None => None,
                 }
             } else {
                 None
             };
-            if let Some((ff, bb)) = cached {
+            if let Some((ff, bb, tagged)) = cached {
+                ps = tagged;
                 let did = w.alloc();
                 w.obj(
                     did,
@@ -1044,11 +1189,11 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         }
         w.obj(
             font_ids[f],
-            &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{ps} /FirstChar {} /LastChar {} /Widths [{}]{desc_ref} >>", font.bc, font.ec, widths.trim_end()),
+            &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{ps} /FirstChar {bc} /LastChar {ec} /Widths [{}]{desc_ref} >>", widths.trim_end()),
         );
     }
     for (f, used) in used.iter().enumerate() {
-        if !used {
+        if used.is_empty() {
             // Unused allocated ids still need an object so the xref stays valid.
             w.obj(font_ids[f], "null");
         }
@@ -1290,12 +1435,11 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             w.obj(i + 1, "null");
         }
     }
+    let stms = w.pending.is_some();
+    w.flush_object_streams();
+    let xref_id = if stms { Some(w.alloc()) } else { None };
     let xref = w.buf.len();
-    let _ = IoWrite::write_fmt(&mut w.buf, format_args!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1));
-    for o in &w.offsets {
-        let _ = IoWrite::write_fmt(&mut w.buf, format_args!("{:010} 00000 n \n", o));
-    }
-    let mut tr = format!("trailer\n<< /Size {} /Root {catalog} 0 R /Info {info} 0 R ", w.offsets.len() + 1);
+    let mut tr = format!("/Size {} /Root {catalog} 0 R /Info {info} 0 R ", w.offsets.len() + 1);
     if !st.trailer_id.is_empty() {
         let _ = write!(tr, "/ID {} ", String::from_utf8_lossy(&st.trailer_id));
     }
@@ -1303,8 +1447,35 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         tr.push_str(&String::from_utf8_lossy(&st.trailer));
         tr.push(' ');
     }
-    let _ = write!(tr, ">>\nstartxref\n{xref}\n%%EOF\n");
-    w.buf.extend_from_slice(tr.as_bytes());
+    if let Some(xid) = xref_id {
+        // A cross-reference stream: type, offset or object stream, index.
+        w.offsets[xid - 1] = xref;
+        let mut rows = vec![0u8, 0, 0, 0, 0, 255, 255];
+        for (i, &o) in w.offsets.iter().enumerate() {
+            match w.in_stream.get(i).copied().flatten() {
+                Some((sid, k)) if o == IN_STREAM => {
+                    rows.push(2);
+                    rows.extend_from_slice(&(sid as u32).to_be_bytes());
+                    rows.extend_from_slice(&(k as u16).to_be_bytes());
+                }
+                _ => {
+                    rows.push(1);
+                    rows.extend_from_slice(&(o as u32).to_be_bytes());
+                    rows.extend_from_slice(&[0, 0]);
+                }
+            }
+        }
+        w.stream(xid, &format!("/Type /XRef /W [1 4 2] {tr}"), &rows, true);
+        let _ = write!(w.buf, "startxref\n{xref}\n%%EOF\n");
+    } else {
+        let _ = IoWrite::write_fmt(&mut w.buf, format_args!("xref\n0 {}\n0000000000 65535 f \n", w.offsets.len() + 1));
+        for o in &w.offsets {
+            let _ = IoWrite::write_fmt(&mut w.buf, format_args!("{:010} 00000 n \n", o));
+        }
+        let _ = write!(tr, ">>\nstartxref\n{xref}\n%%EOF\n");
+        w.buf.extend_from_slice(b"trailer\n<< ");
+        w.buf.extend_from_slice(tr.as_bytes());
+    }
     w.buf
 }
 

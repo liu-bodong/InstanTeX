@@ -282,12 +282,18 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             Some(t) => e.tokens_to_string(&t),
             None => Vec::new(),
         };
+        let pk_mode = match e.eq.toks[instantex::eqtb::toks::PDF_PK_MODE].clone() {
+            Some(t) => String::from_utf8_lossy(&e.tokens_to_string(&t)).trim().to_string(),
+            None => String::new(),
+        };
         let doc = instantex::pdf::DocInfo {
             pdf: &e.pdf,
             pages_attr,
             link_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_LINK_MARGIN],
             dest_margin: e.eq.dimen[instantex::eqtb::dimen::PDF_DEST_MARGIN],
             compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
+            pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
+            pk_mode,
         };
         let data = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
         pdf_bytes = data.len();

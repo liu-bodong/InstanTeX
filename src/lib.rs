@@ -4,6 +4,8 @@
 //! with Knuth's TeX, while the data structures are designed for speed and for
 //! incremental recompilation (cloneable state, shared token lists).
 
+pub mod pk;
+pub mod t1subset;
 pub mod align;
 pub mod arith;
 pub mod cmd;
