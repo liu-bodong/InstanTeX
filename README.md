@@ -88,7 +88,7 @@ LaTeX, median wall time against `pdflatex` (TeX Live 2023, pdfTeX 1.40.25) on th
 instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] [--synctex] FILE
 ```
 
-`instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs and the file index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
+`instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs, the file index and the font-map index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
 
 This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
 

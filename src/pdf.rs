@@ -10,7 +10,7 @@ use crate::tfm::Font;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as IoWrite;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const SP_PER_BP: f64 = 65536.0 * 72.27 / 72.0;
 pub const ONE_INCH: Scaled = 4736287;
@@ -93,14 +93,18 @@ fn map_words(line: &str) -> Vec<(bool, String)> {
     out
 }
 
-/// pdftex.map, indexed by TFM name; lines are parsed when looked up. The
-/// file is large (tens of thousands of lines) and a document uses a few of
-/// them, so this is much faster than parsing it all.
+/// pdftex.map, indexed by TFM name; lines are read and parsed when looked
+/// up. The file is large (tens of thousands of lines, megabytes) and a
+/// document uses a few of them, so the index is kept in the cache directory:
+/// a fresh run then reads a few lines of the map instead of all of it.
 pub struct FontMap {
-    text: String,
-    /// The start of the first line for each TFM name, by a hash of the name
-    /// (checked when looked up; names whose hashes collide are found by a scan).
-    index: crate::fxhash::FxHashMap<u64, usize>,
+    path: PathBuf,
+    /// The map's text, when this process has read it (to build the index).
+    text: Option<Vec<u8>>,
+    /// Each line's (name hash, start), sorted: the first entry of a hash is
+    /// the first line of its name (checked when looked up; names whose hashes
+    /// collide are found by a scan).
+    index: Vec<(u64, u32)>,
 }
 
 fn name_hash(s: &[u8]) -> u64 {
@@ -108,44 +112,128 @@ fn name_hash(s: &[u8]) -> u64 {
     s.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
+/// The positions just after each `\n` in `text`, and 0.
+fn line_starts(text: &[u8], mut f: impl FnMut(usize)) {
+    f(0);
+    let mut k = 0;
+    while let Some(i) = text[k..].iter().position(|&c| c == b'\n') {
+        k += i + 1;
+        f(k);
+    }
+}
+
+/// The TFM name of the map line that `b` starts with, if it is not blank or a comment.
+fn line_name(b: &[u8]) -> Option<&[u8]> {
+    let i = b.iter().position(|&c| !matches!(c, b' ' | b'\t' | b'\r'))?;
+    if matches!(b[i], b'%' | b'#' | b'\n') {
+        return None;
+    }
+    let j = b[i..].iter().position(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'"')).map_or(b.len(), |k| i + k);
+    Some(&b[i..j])
+}
+
+const MAP_INDEX_MAGIC: &[u8; 8] = b"ITXMAP1\n";
+
 impl FontMap {
-    /// Each map line's start and TFM name.
-    fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-        let base = text.as_ptr() as usize;
-        text.split_inclusive('\n').filter_map(move |line| {
-            let b = line.as_bytes();
-            let i = b.iter().position(|&c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))?;
-            if b[i] == b'%' || b[i] == b'#' {
-                return None;
+    fn empty() -> FontMap {
+        FontMap { path: PathBuf::new(), text: Some(Vec::new()), index: Vec::new() }
+    }
+
+    fn build(path: PathBuf, text: Vec<u8>) -> FontMap {
+        let mut index = Vec::with_capacity(text.len() / 100);
+        line_starts(&text, |start| {
+            if let Some(name) = line_name(&text[start..]) {
+                index.push((name_hash(name), start as u32));
             }
-            let j = b[i..].iter().position(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'"')).map_or(b.len(), |k| i + k);
-            // Splitting at ASCII bytes keeps the slice valid UTF-8.
-            Some((line.as_ptr() as usize - base, &line[i..j]))
-        })
+        });
+        index.sort_unstable();
+        FontMap { path, text: Some(text), index }
     }
 
-    fn new(text: String) -> FontMap {
-        let mut index = crate::fxhash::FxHashMap::default();
-        for (start, name) in Self::lines(&text) {
-            index.entry(name_hash(name.as_bytes())).or_insert(start);
+    /// The cached index: magic, the map's stamp, then the entries.
+    fn index_bytes(&self, stamp: (u64, u128)) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.index.len() * 12);
+        out.extend_from_slice(MAP_INDEX_MAGIC);
+        out.extend_from_slice(&stamp.0.to_le_bytes());
+        out.extend_from_slice(&stamp.1.to_le_bytes());
+        for &(h, s) in &self.index {
+            out.extend_from_slice(&h.to_le_bytes());
+            out.extend_from_slice(&s.to_le_bytes());
         }
-        FontMap { text, index }
+        out
     }
 
-    fn line_start(&self, tfm: &str) -> Option<usize> {
-        let start = *self.index.get(&name_hash(tfm.as_bytes()))?;
-        let first = self.text[start..].trim_start().split(|c: char| c.is_whitespace() || c == '"').next();
-        if first == Some(tfm) {
-            return Some(start);
+    fn from_index_bytes(path: PathBuf, d: &[u8], stamp: (u64, u128)) -> Option<FontMap> {
+        let rest = d.strip_prefix(MAP_INDEX_MAGIC)?;
+        if rest.len() < 24 || u64::from_le_bytes(rest[..8].try_into().ok()?) != stamp.0 || u128::from_le_bytes(rest[8..24].try_into().ok()?) != stamp.1 {
+            return None;
         }
-        Self::lines(&self.text).find(|(_, n)| *n == tfm).map(|(s, _)| s)
+        let rest = &rest[24..];
+        if rest.len() % 12 != 0 {
+            return None;
+        }
+        let index = rest.chunks_exact(12).map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u32::from_le_bytes(c[8..].try_into().unwrap()))).collect();
+        Some(FontMap { path, text: None, index })
+    }
+
+    /// The map line that starts at `start`, without its newline.
+    fn line_at(&self, start: usize) -> Vec<u8> {
+        let cut = |b: &[u8]| b[..b.iter().position(|&c| c == b'\n').unwrap_or(b.len())].to_vec();
+        if let Some(t) = &self.text {
+            return cut(t.get(start..).unwrap_or(&[]));
+        }
+        use std::io::{Read, Seek, SeekFrom};
+        let mut out = Vec::new();
+        let Ok(mut f) = std::fs::File::open(&self.path) else { return out };
+        if f.seek(SeekFrom::Start(start as u64)).is_err() {
+            return out;
+        }
+        let mut buf = [0u8; 512];
+        while let Ok(n) = f.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if let Some(i) = buf[..n].iter().position(|&c| c == b'\n') {
+                out.extend_from_slice(&buf[..i]);
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        out
+    }
+
+    fn line(&self, tfm: &str) -> Option<Vec<u8>> {
+        let tfm = tfm.as_bytes();
+        let h = name_hash(tfm);
+        let i = self.index.partition_point(|&(k, _)| k < h);
+        let &(k, start) = self.index.get(i)?;
+        if k != h {
+            return None;
+        }
+        let line = self.line_at(start as usize);
+        if line_name(&line) == Some(tfm) {
+            return Some(line);
+        }
+        // Another name with the same hash comes first: scan the whole map.
+        let text = match &self.text {
+            Some(t) => std::borrow::Cow::Borrowed(t),
+            None => std::borrow::Cow::Owned(std::fs::read(&self.path).ok()?),
+        };
+        let mut found = None;
+        line_starts(&text, |s| {
+            if found.is_none() && line_name(&text[s..]) == Some(tfm) {
+                found = Some(s);
+            }
+        });
+        let s = found?;
+        Some(text[s..].split(|&c| c == b'\n').next().unwrap_or(&[]).to_vec())
     }
 
     /// The entry for a TFM name.
     pub fn get(&self, tfm: &str) -> Option<MapEntry> {
-        let start = self.line_start(tfm)?;
-        let line = self.text[start..].lines().next().unwrap_or("").trim();
-        let words = map_words(line);
+        let line = self.line(tfm)?;
+        let line = String::from_utf8_lossy(&line);
+        let words = map_words(line.trim());
         let mut e = MapEntry { ps_name: String::new(), pfb: None, enc: None, slant: 0.0, extend: 1.0 };
         for (quoted, p) in words.iter().skip(1) {
             if *quoted {
@@ -178,7 +266,7 @@ pub fn font_map(finder: &FileFinder) -> std::sync::Arc<FontMap> {
     use std::sync::{Arc, Mutex};
     type Cached = Option<(PathBuf, Option<(u64, u128)>, Arc<FontMap>)>;
     static CACHE: Mutex<Cached> = Mutex::new(None);
-    let Some(path) = map_file_path(finder) else { return Arc::new(FontMap::new(String::new())) };
+    let Some(path) = map_file_path(finder) else { return Arc::new(FontMap::empty()) };
     let stamp = crate::snapshot::file_stamp(&path);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((p, st, m)) = c.as_ref() {
@@ -186,8 +274,31 @@ pub fn font_map(finder: &FileFinder) -> std::sync::Arc<FontMap> {
             return m.clone();
         }
     }
-    let m = Arc::new(FontMap::new(std::fs::read_to_string(&path).unwrap_or_default()));
+    let m = Arc::new(load_font_map(&path, stamp));
     *c = Some((path, stamp, m.clone()));
+    m
+}
+
+/// The map at `path`, with its index from the cache directory when that is
+/// current, else built (and saved there).
+fn load_font_map(path: &Path, stamp: Option<(u64, u128)>) -> FontMap {
+    // One index file per map path.
+    let file = stamp.and(crate::files::cache_base()).map(|d| d.join(format!("fontmap-{:016x}.idx", name_hash(path.as_os_str().as_encoded_bytes()))));
+    if let (Some(f), Some(st)) = (&file, stamp) {
+        if let Some(m) = std::fs::read(f).ok().and_then(|d| FontMap::from_index_bytes(path.to_path_buf(), &d, st)) {
+            return m;
+        }
+    }
+    let m = FontMap::build(path.to_path_buf(), std::fs::read(path).unwrap_or_default());
+    if let (Some(f), Some(st)) = (file, stamp) {
+        // Written whole under another name and renamed, so a concurrent run
+        // never reads half an index.
+        let tmp = f.with_extension(format!("tmp{}", std::process::id()));
+        let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
+        if std::fs::write(&tmp, m.index_bytes(st)).and_then(|_| std::fs::rename(&tmp, &f)).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
     m
 }
 
@@ -2247,6 +2358,38 @@ fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(Visit
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn font_map_index_reads_lines_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("itx-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.map");
+        let text = b"% comment\ncmr10 CMR10 <cmr10.pfb\n\n  ptmr8r Times-Roman \"TeXBase1Encoding ReEncodeFont\" <8r.enc <utmr8a.pfb\nptmro8r Times-Roman \".167 SlantFont TeXBase1Encoding ReEncodeFont\" <8r.enc <utmr8a.pfb\ncmr10 Second <second.pfb";
+        std::fs::write(&path, text).unwrap();
+        let stamp = crate::snapshot::file_stamp(&path).unwrap();
+        let built = super::FontMap::build(path.clone(), text.to_vec());
+        let bytes = built.index_bytes(stamp);
+        // A changed map makes the saved index stale.
+        assert!(super::FontMap::from_index_bytes(path.clone(), &bytes, (stamp.0 + 1, stamp.1)).is_none());
+        let cached = super::FontMap::from_index_bytes(path.clone(), &bytes, stamp).unwrap();
+        for m in [&built, &cached] {
+            let e = m.get("cmr10").unwrap();
+            assert_eq!((e.ps_name.as_str(), e.pfb.as_deref()), ("CMR10", Some("cmr10.pfb")));
+            let e = m.get("ptmro8r").unwrap();
+            assert_eq!((e.enc.as_deref(), e.slant), (Some("8r.enc"), 0.167));
+            assert_eq!(m.get("ptmr8r").unwrap().ps_name, "Times-Roman");
+            assert!(m.get("cmr1").is_none() && m.get("comment").is_none());
+        }
+        // When another name with the same hash comes first, a scan finds the line:
+        // give ptmr8r cmr10's hash and drop cmr10's own first entry.
+        let mut m = super::FontMap::from_index_bytes(path.clone(), &bytes, stamp).unwrap();
+        let h = super::name_hash(b"cmr10");
+        m.index.iter_mut().filter(|e| e.0 == super::name_hash(b"ptmr8r")).for_each(|e| e.0 = h);
+        m.index.retain(|e| e.0 != h || e.1 != 10);
+        m.index.sort_unstable();
+        assert_eq!(m.get("cmr10").unwrap().ps_name, "CMR10");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::format_zoom;
 
     #[test]
