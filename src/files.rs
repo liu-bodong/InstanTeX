@@ -170,8 +170,9 @@ pub fn quote_job_name(stem: Vec<u8>) -> Vec<u8> {
 #[derive(Default, Clone)]
 pub struct FileFinder {
     pub cwd: PathBuf,
-    /// Built on first use, so documents that only read local files never pay for it.
-    index: std::cell::OnceCell<Index>,
+    /// The TeX trees and their index, built on first use, so documents that
+    /// only read local files never pay for it.
+    index: std::cell::OnceCell<(Vec<PathBuf>, Index)>,
     /// When recording, every path probed: (path, whether it was found).
     /// A preamble snapshot depends on all of them staying as they were.
     pub probes: std::cell::RefCell<Option<Vec<(PathBuf, bool)>>>,
@@ -184,34 +185,39 @@ impl FileFinder {
         FileFinder { cwd, ..Default::default() }
     }
 
-    fn index(&self) -> &Index {
+    fn index(&self) -> &(Vec<PathBuf>, Index) {
         self.index.get_or_init(|| {
             let roots = texmf_roots();
-            // The cache is valid while the roots and their ls-R files are unchanged.
-            let mut stamp = Vec::new();
-            for r in &roots {
-                stamp.extend_from_slice(r.to_string_lossy().as_bytes());
-                if let Ok(m) = std::fs::metadata(r.join("ls-R")) {
-                    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-                    stamp.extend_from_slice(format!(" {} {t}\n", m.len()).as_bytes());
-                }
-            }
-            let path = cache_base().map(|b| b.join("ls-R.idx"));
-            if let Some(ix) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Index::decode(d, &stamp)) {
-                return ix;
-            }
-            let ix = Index::build(&roots);
-            if let Some(p) = &path {
-                if let Some(dir) = p.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-                if std::fs::write(&tmp, ix.encode(&stamp)).is_ok() {
-                    let _ = std::fs::rename(&tmp, p);
-                }
-            }
-            ix
+            let ix = Self::load_index(&roots);
+            (roots, ix)
         })
+    }
+
+    fn load_index(roots: &[PathBuf]) -> Index {
+        // The cache is valid while the roots and their ls-R files are unchanged.
+        let mut stamp = Vec::new();
+        for r in roots {
+            stamp.extend_from_slice(r.to_string_lossy().as_bytes());
+            if let Ok(m) = std::fs::metadata(r.join("ls-R")) {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                stamp.extend_from_slice(format!(" {} {t}\n", m.len()).as_bytes());
+            }
+        }
+        let path = cache_base().map(|b| b.join("ls-R.idx"));
+        if let Some(ix) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| Index::decode(d, &stamp)) {
+            return ix;
+        }
+        let ix = Index::build(roots);
+        if let Some(p) = &path {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, ix.encode(&stamp)).is_ok() {
+                let _ = std::fs::rename(&tmp, p);
+            }
+        }
+        ix
     }
 
     /// A found file's name as kpathsea gives it to TeX: `./name` for a file
@@ -225,10 +231,13 @@ impl FileFinder {
     }
 
     /// Finds `name`, trying `name` then `name + ext` (when `name` has no extension).
-    /// `subdir_hint` prefers paths containing that component (e.g. "fonts/tfm").
+    /// In the TeX trees, only files under `subdir` (e.g. "fonts/tfm") count,
+    /// as kpathsea searches each kind of file in its own directories: TeX
+    /// inputs under `tex/`, preferring `tex/latex` then `tex/generic`, never
+    /// the copies that documentation directories hold.
     /// A name that `openin_any` refuses (see `name_ok`) is not found.
-    pub fn find(&self, name: &str, ext: &str, subdir_hint: &str) -> Option<PathBuf> {
-        let r = if in_name_ok(name) { self.find_inner(name, ext, subdir_hint) } else { None };
+    pub fn find(&self, name: &str, ext: &str, subdir: &str) -> Option<PathBuf> {
+        let r = if in_name_ok(name) { self.find_inner(name, ext, subdir) } else { None };
         if let Some(log) = self.probes.borrow_mut().as_mut() {
             match &r {
                 Some(p) => log.push((p.clone(), true)),
@@ -238,7 +247,7 @@ impl FileFinder {
         r
     }
 
-    fn find_inner(&self, name: &str, ext: &str, subdir_hint: &str) -> Option<PathBuf> {
+    fn find_inner(&self, name: &str, ext: &str, subdir: &str) -> Option<PathBuf> {
         let has_ext = Path::new(name).extension().is_some();
         let mut candidates = Vec::new();
         if !has_ext || !ext.is_empty() && !name.ends_with(ext) {
@@ -256,17 +265,20 @@ impl FileFinder {
         }
         for c in &candidates {
             let base = Path::new(c).file_name()?.to_str()?;
-            let ix = self.index();
-            let list = ix.lookup(base.as_bytes());
-            if !list.is_empty() {
-                let paths: Vec<PathBuf> = list.iter().map(|&d| ix.dirs[d as usize].join(base)).collect();
-                let pick = paths
-                    .iter()
-                    .find(|p| p.to_string_lossy().contains(subdir_hint) && p.is_file())
-                    .or_else(|| paths.iter().find(|p| p.is_file()));
-                if let Some(p) = pick {
-                    return Some(p.clone());
-                }
+            let (roots, ix) = self.index();
+            // (tree, rank within the tree, path), in kpathsea's search order.
+            let mut found: Vec<(usize, u8, PathBuf)> = ix
+                .lookup(base.as_bytes())
+                .iter()
+                .filter_map(|&d| {
+                    let dir = &ix.dirs[d as usize];
+                    let (tree, rel) = roots.iter().enumerate().find_map(|(i, r)| Some((i, dir.strip_prefix(r).ok()?)))?;
+                    search_rank(rel, subdir).map(|rank| (tree, rank, dir.join(base)))
+                })
+                .collect();
+            found.sort_by_key(|(tree, rank, _)| (*tree, *rank)); // stable: tree order within a rank
+            if let Some((_, _, p)) = found.into_iter().find(|(_, _, p)| p.is_file()) {
+                return Some(p);
             }
         }
         // Like kpathsea (texmf_casefold_search), accept a name that differs
@@ -291,6 +303,26 @@ impl FileFinder {
         }
         None
     }
+}
+
+/// Where a directory of a TeX tree (`rel`, relative to the tree) comes in
+/// kpathsea's search for files under `subdir`, or None if it is not searched.
+/// TeX inputs (`subdir` "tex/") follow pdfLaTeX's `TEXINPUTS`,
+/// `$TEXMF/tex/{latex,generic,}//`.
+fn search_rank(rel: &Path, subdir: &str) -> Option<u8> {
+    if !rel.starts_with(subdir) {
+        return None;
+    }
+    if Path::new(subdir) != Path::new("tex") {
+        return Some(0);
+    }
+    Some(if rel.starts_with("tex/latex") {
+        0
+    } else if rel.starts_with("tex/generic") {
+        1
+    } else {
+        2
+    })
 }
 
 fn load_ls_r(dirs: &mut Vec<PathBuf>, list: &mut Vec<(Box<str>, u32)>, root: &Path) {
@@ -461,6 +493,34 @@ mod tests {
         assert!(Index::decode(raw, b"stamp").is_none());
         let raw = make_raw(b"stamp", b"", &entry_bytes(0, 5, 0), b"a.tex");
         assert!(Index::decode(raw, b"stamp").is_none());
+    }
+
+    #[test]
+    fn tree_files_are_found_where_kpathsea_looks() {
+        let root = std::env::temp_dir().join(format!("instantex-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // A tree as TeX Live lays it out: documentation holds copies of
+        // configuration files that pdflatex never reads (din1505's natbib.cfg).
+        let files = ["doc/latex/din1505/natbib.cfg", "tex/plain/x/both.tex", "tex/latex/x/both.tex", "doc/latex/x/only-doc.sty", "fonts/tfm/x/f.tfm"];
+        for f in files {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+        }
+        let ls_r = "% ls-R\n./doc/latex/din1505:\nnatbib.cfg\n\n./doc/latex/x:\nonly-doc.sty\n\n./fonts/tfm/x:\nf.tfm\n\n./tex/plain/x:\nboth.tex\n\n./tex/latex/x:\nboth.tex\n";
+        std::fs::write(root.join("ls-R"), ls_r).unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let finder = FileFinder::new(cwd);
+        let roots = vec![root.clone()];
+        let _ = finder.index.set((roots.clone(), Index::build(&roots)));
+
+        assert_eq!(finder.find("natbib.cfg", ".tex", "tex/"), None);
+        assert_eq!(finder.find("only-doc", ".sty", "tex/"), None);
+        assert_eq!(finder.find("both", ".tex", "tex/"), Some(root.join("tex/latex/x/both.tex")));
+        assert_eq!(finder.find("f", ".tfm", "fonts/tfm"), Some(root.join("fonts/tfm/x/f.tfm")));
+        assert_eq!(finder.find("f", ".tfm", "tex/"), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
