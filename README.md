@@ -15,20 +15,22 @@ What works today:
 - `\write`, `\openout`, `\message`, `\show*`, `\tracingparagraphs`, `\tracingpages` and TeX's error messages with context
 - math mode: all of TeX's appendix G (fractions, radicals, accents, limits, sub/superscripts, `\left`/`\right`, `\mathchoice`, displays with `\eqno`/`\leqno`), so plain's `\matrix`, `\pmatrix`, `\cases` and `\eqalignno` work
 - alignments: `\halign` and `\valign` with spans, `\omit`, `\noalign`, periodic preambles and display alignments
-- a PDF writer that embeds subset Type 1 fonts (via `pdftex.map`) and METAFONT-only fonts as Type 3 bitmaps (from PK files, made with `mktexpk` when missing), writes object streams, and renders pages in parallel; LaTeX documents come out slightly smaller than `pdflatex`'s
+- a PDF writer that embeds subset Type 1 fonts (via `pdftex.map`, with `.enc` re-encoding, `SlantFont` and `ExtendFont`), expands virtual fonts (`.vf`, as PSNFSS's Times, Helvetica and Palatino use), embeds METAFONT-only fonts as Type 3 bitmaps (from PK files, made with `mktexpk` when missing), writes object streams, and renders pages in parallel; LaTeX documents come out slightly smaller than `pdflatex`'s
 - e-TeX's extended mode (`--etex`): `\numexpr` and friends, `\protected`, `\unless`, `\ifdefined`/`\ifcsname`, `\scantokens`/`\everyeof`, `\readline`, `\middle`, `\marks` classes, registers up to 32767, `\interlinepenalties` and the other penalty arrays, `\lastlinefit`, `\pagediscards`/`\splitdiscards`, `\showgroups`/`\showtokens`/`\showifs` and `\tracinggroups`/`\tracingifs`/`\tracingassigns`
-- pdfTeX's primitives: `\pdfliteral`, `\pdfcolorstack`, `\pdfobj`, `\pdfxform`, `\pdfximage` (PNG and JPEG), `\pdfannot`, links, `\pdfdest`, `\pdfoutline`, `\pdfinfo`/`\pdfcatalog`, `\pdfstrcmp`, `\pdfmdfivesum`, random numbers, `\pdfprimitive`, `\letterspacefont` and the per-character font codes
+- pdfTeX's primitives: `\pdfliteral`, `\pdfcolorstack`, `\pdfobj`, `\pdfxform`, `\pdfximage` (PNG, JPEG and pages of PDF files, so `\includegraphics` of a `.pdf` works) and `\pdfximagebbox`, `\pdfannot`, links, `\pdfdest`, `\pdfoutline`, `\pdfinfo`/`\pdfcatalog`, `\pdfstrcmp`, `\pdfmdfivesum`, random numbers, `\pdfprimitive`, `\letterspacefont` and the per-character font codes
 - LaTeX: `latex.ltx` loads with a log identical to pdfTeX's, and simple articles (sections, `amsmath`, lists, tables, cross references) typeset with logs identical to `pdflatex`'s
 - format files: `\dump` in `--ini` mode, `--fmt NAME` or a first line `&NAME`, and `--latex`, which builds the pdflatex format into a cache the first time
 - preamble snapshots: the state right after `\begin{document}` is saved, so the next run with the same preamble starts from there (invalidated when the preamble, any file it read, the format or the binary changes)
 - `--watch`: keeps the engine in memory, typesets again when an input changes, and reruns for cross references
+- `\write18` as pdflatex runs it by default (restricted: only TeX Live's `shell_escape_commands`, without a shell), so `.eps` figures are converted by `repstopdf`
+- `--synctex`: writes `FILE.synctex.gz` in pdfTeX's format, for the `synctex` tool and PDF viewers
 - `--file-line-error` (errors start with `file:line:`, as with TeX Live's `-file-line-error`) and the `max_print_line` environment variable (wrap width of the log and terminal)
 - file access as in TeX Live: `openout_any` (default `p`: no absolute paths outside `TEXMFOUTPUT`, no `..`, no dot files) and `openin_any` (default `a`) limit the files a document may write and read
 
 Not done yet:
 
-- font re-encoding (`.enc`), virtual fonts (`.vf`, used by Times and most PostScript font packages), PDF image inclusion; fonts it cannot embed get an `InstanTeX warning:` line in the log
-- TeX--XeT (`\beginL` and friends), `\savinghyphcodes` and `\pdfshellescape`
+- fonts it cannot embed get an `InstanTeX warning:` line in the log
+- TeX--XeT (`\beginL` and friends) and `\savinghyphcodes`
 
 ## Correctness
 
@@ -79,7 +81,7 @@ LaTeX, median wall time against `pdflatex` (TeX Live 2023, pdfTeX 1.40.25) on th
 ## Usage
 
 ```sh
-instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] FILE
+instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] [--synctex] FILE
 ```
 
 `instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs and the file index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
