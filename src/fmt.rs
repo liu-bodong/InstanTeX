@@ -163,8 +163,8 @@ fn decode_meanings(r: &mut Reader) -> Option<Vec<Meaning>> {
                 let raw = r.bytes(len.checked_mul(4)?)?;
                 let mut toks = Rc::<[Token]>::new_uninit_slice(len);
                 let dst = Rc::get_mut(&mut toks).unwrap();
-                for (d, b) in dst.iter_mut().zip(raw.chunks_exact(4)) {
-                    d.write(token_of(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                for (d, b) in dst.iter_mut().zip(raw.as_chunks::<4>().0) {
+                    d.write(token_of(u32::from_le_bytes(*b)));
                 }
                 // SAFETY: every element was written above (`raw` has exactly `len` chunks).
                 let toks = unsafe { toks.assume_init() };

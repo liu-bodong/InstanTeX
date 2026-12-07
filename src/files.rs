@@ -106,7 +106,7 @@ impl Index {
             return None;
         }
         let dirs: Vec<PathBuf> = data[d].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned())).collect();
-        for chunk in entries.chunks_exact(12) {
+        for chunk in entries.as_chunks::<12>().0 {
             let off = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
             let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
             let dir = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]) as usize;

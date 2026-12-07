@@ -221,7 +221,7 @@ impl FontMap {
         if rest.len() % 12 != 0 {
             return None;
         }
-        let index = rest.chunks_exact(12).map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u32::from_le_bytes(c[8..].try_into().unwrap()))).collect();
+        let index = rest.as_chunks::<12>().0.iter().map(|c| (u64::from_le_bytes(c[..8].try_into().unwrap()), u32::from_le_bytes(c[8..].try_into().unwrap()))).collect();
         Some(FontMap { path, text: None, index })
     }
 
