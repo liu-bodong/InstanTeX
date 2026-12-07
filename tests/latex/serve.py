@@ -1,7 +1,10 @@
 """Checks `instantex --serve` on bench.tex (19 pages): after edits near the
 start, middle and end, each run must resume from a snapshot taken before
 the edit, preview the page with the edit before the run ends, and leave the
-same PDF, log and .aux as a one-shot run on the same files.
+same PDF, log and .aux as a one-shot run on the same files. Then, on a
+document whose .aux changes in each run (as after BibTeX), each run must
+use the .aux the run before wrote, and not resume from a snapshot taken
+after the run rewrote it.
 
     python3 tests/latex/serve.py INSTANTEX WORKDIR
 """
@@ -23,7 +26,7 @@ p = subprocess.Popen([exe, *args, '--serve', 'bench.tex'], cwd=live, env=env,
 fail = False
 
 
-def compile_():
+def compile_(p):
     p.stdin.write('compile\n')
     p.stdin.flush()
     events = []
@@ -36,23 +39,23 @@ def compile_():
             return events
 
 
-def same_as_one_shot(what):
+def same_as_one_shot(what, live=live, job='bench'):
     global fail
     shutil.rmtree(ref, ignore_errors=True)
     shutil.copytree(live, ref)
-    subprocess.run([exe, *args, '--quiet', 'bench.tex'], cwd=ref, env=env,
+    subprocess.run([exe, *args, '--quiet', f'{job}.tex'], cwd=ref, env=env,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     for ext in ['pdf', 'log', 'aux']:
-        a = open(os.path.join(live, f'bench.{ext}'), 'rb').read()
-        b = open(os.path.join(ref, f'bench.{ext}'), 'rb').read()
+        a = open(os.path.join(live, f'{job}.{ext}'), 'rb').read()
+        b = open(os.path.join(ref, f'{job}.{ext}'), 'rb').read()
         if a != b:
-            print(f'FAIL serve {what}: bench.{ext} differs from a one-shot run ({ref})')
+            print(f'FAIL serve {what}: {job}.{ext} differs from a one-shot run ({ref})')
             fail = True
 
 
 # Three times, so that cross-references and the contents settle.
 for _ in range(3):
-    compile_()
+    compile_(p)
 same_as_one_shot('first runs')
 path = os.path.join(live, 'bench.tex')
 lines = open(path).read().split('\n')
@@ -61,7 +64,7 @@ for where, word in [(0.1, 'zqa'), (0.5, 'zqb'), (0.9, 'zqc')]:
     i = body[int(where * (len(body) - 1))]
     lines[i] += ' ' + word
     open(path, 'w').write('\n'.join(lines))
-    events = compile_()
+    events = compile_(p)
     done = events[-1]
     if done['event'] != 'done' or done['code'] != 0:
         print(f'FAIL serve edit at line {i + 1}: {done}')
@@ -83,6 +86,32 @@ for where, word in [(0.1, 'zqa'), (0.5, 'zqb'), (0.9, 'zqc')]:
     if not fail:
         print(f"PASS serve edit at line {i + 1}: resumed after page {done['resumed']}, "
               f"preview of {previews[0]['pages']} pages in {previews[0]['ms']} ms, done in {done['ms']} ms")
+p.stdin.close()
+p.wait()
+
+# A citation, as BibTeX would resolve it between the first and second runs.
+# The labels make the .aux long, so that reading it again at \end{document}
+# spans snapshots: those must not be resumed from once the .aux has changed.
+cites = os.path.join(work, 'cites')
+os.makedirs(cites)
+labels = '\n'.join(f'\\label{{l{i}}}' for i in range(40000))
+open(os.path.join(cites, 'main.tex'), 'w').write(
+    '\\documentclass{article}\n\\begin{document}\nSee \\cite{knuth}.\n\\newpage x\n'
+    f'{labels}\n\\bibliographystyle{{plain}}\n\\bibliography{{refs}}\n\\end{{document}}\n')
+p = subprocess.Popen([exe, *args, '--serve', 'main.tex'], cwd=cites, env=env,
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+compile_(p)
+open(os.path.join(cites, 'main.bbl'), 'w').write(
+    '\\begin{thebibliography}{1}\n\\bibitem{knuth} D. Knuth. \\newblock The \\TeX book.\n\\end{thebibliography}\n')
+compile_(p)
+done = compile_(p)[-1]
+log = open(os.path.join(cites, 'main.log'), encoding='latin-1').read()
+if 'undefined' in log:
+    print(f"FAIL serve citations: still undefined after three runs (resumed after page {done['resumed']})")
+    fail = True
+same_as_one_shot('citations', cites, 'main')
+if not fail:
+    print(f"PASS serve citations: resumed after page {done['resumed']}")
 p.stdin.close()
 p.wait()
 sys.exit(1 if fail else 0)

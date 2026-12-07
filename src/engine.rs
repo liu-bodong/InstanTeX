@@ -257,6 +257,11 @@ pub struct Engine {
     pub synctex: Option<crate::synctex::SyncTex>,
     /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
     pub file_cache: HashMap<std::path::PathBuf, Rc<[u8]>>,
+    /// Files this run wrote over (such as the `.aux` file at `\end{document}`),
+    /// with what it had read from each before (None: it had not read it).
+    /// What the run did before the write depends on that content, not on
+    /// what `file_cache` holds after.
+    pub overwritten: HashMap<std::path::PathBuf, Option<Rc<[u8]>>>,
     /// When set, `main_control` returns, with `paused` set, at the first
     /// command after each page is shipped out and after this much time
     /// without a page, so the caller can copy the engine; calling
@@ -406,6 +411,7 @@ impl Engine {
             fonts_shipped: Default::default(),
             encodings_shipped: Default::default(),
             file_cache: HashMap::new(),
+            overwritten: HashMap::new(),
             pausing: None,
             paused: false,
             paused_pages: 0,

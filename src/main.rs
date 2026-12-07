@@ -670,12 +670,24 @@ impl PageSnap {
             }
             checked.insert(path);
         }
+        // A file the run wrote over must also be as it was before: the run
+        // read it (or found it missing) before writing it.
+        for (path, before) in &self.engine.overwritten {
+            if let Some(data) = before {
+                if disk.mine(path) && disk.get(path).as_deref() != Some(&**data) {
+                    return false;
+                }
+            }
+        }
         for (path, data) in &self.engine.file_cache {
             if disk.mine(path) && checked.insert(path.clone()) && disk.get(path).as_deref() != Some(&**data) {
                 return false;
             }
         }
-        self.looked_up.iter().all(|(path, stamp)| checked.contains(path) || instantex::snapshot::file_stamp(path) == *stamp)
+        let missing_before = |path: &PathBuf| matches!(self.engine.overwritten.get(path), Some(None));
+        self.looked_up.iter().all(|(path, stamp)| {
+            checked.contains(path) && !missing_before(path) || instantex::snapshot::file_stamp(path) == *stamp
+        })
     }
 
     /// A copy of the snapshot's engine that reads files as they are now.

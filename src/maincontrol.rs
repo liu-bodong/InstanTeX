@@ -1742,7 +1742,8 @@ impl Engine {
             let path = self.finder.cwd.join(String::from_utf8_lossy(&name).as_ref());
             let _ = std::fs::write(&path, &data);
             // A later \input of the file must see what was just written.
-            self.file_cache.remove(&path);
+            let before = self.file_cache.remove(&path);
+            self.overwritten.entry(path).or_insert(before);
             self.output_files.push((name, data));
             self.write_open[j] = false;
         }
