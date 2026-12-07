@@ -1023,19 +1023,8 @@ impl Engine {
             } else {
                 None
             };
-            self.run_whatsits(&mut p, hoff, voff, ph);
-            if pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0 && !self.map_file_reported {
-                // pdfTeX reads its font map when the first page goes out, and says so.
-                self.map_file_reported = true;
-                if let Some(path) = crate::pdf::map_file_path(&self.finder) {
-                    self.print_char(b'{');
-                    self.print(&path.display().to_string());
-                    self.print_char(b'}');
-                }
-            }
-            if pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0 {
-                self.announce_encodings(&p);
-            }
+            let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
+            self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
             for name in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
                 self.print(&name);
@@ -1060,43 +1049,36 @@ impl Engine {
     }
 
     /// pdfTeX prints `{file.enc}` when a re-encoded font is first used.
-    fn announce_encodings(&mut self, p: &Node) {
-        fn fonts(n: &Node, out: &mut Vec<u16>) {
-            match n {
-                Node::Char { font, .. } | Node::Lig { font, .. } => {
-                    if !out.contains(font) {
-                        out.push(*font);
-                    }
-                }
-                Node::HList(b) | Node::VList(b) => b.list.iter().for_each(|x| fonts(x, out)),
-                Node::Disc { replace: _, .. } => {}
-                Node::Glue { leader: Some(l), .. } => fonts(l, out),
-                _ => {}
+    /// pdfTeX also reads its font map when the first font is used, and says so.
+    fn font_first_used(&mut self, f: u16) {
+        if !self.fonts_shipped.insert(f) {
+            return;
+        }
+        if !self.map_file_reported {
+            self.map_file_reported = true;
+            if let Some(path) = crate::pdf::map_file_path(&self.finder) {
+                self.print_char(b'{');
+                self.print(&path.display().to_string());
+                self.print_char(b'}');
             }
         }
-        let mut used = Vec::new();
-        fonts(p, &mut used);
-        for f in used {
-            if !self.fonts_shipped.insert(f) {
-                continue;
-            }
-            if self.map_encodings.is_none() {
-                self.map_encodings = Some(crate::pdf::map_encodings(&self.finder));
-            }
-            let name = String::from_utf8_lossy(&self.fonts[f as usize].name).into_owned();
-            // A virtual font's encodings are those of the fonts it draws with.
-            let mut names = vec![name.clone()];
-            if !self.map_encodings.as_ref().is_some_and(|m| m.contains_key(&name)) {
-                names = crate::vf::base_names(&self.finder, &name);
-            }
-            for name in names {
-                let Some(enc) = self.map_encodings.as_ref().and_then(|m| m.get(&name)).cloned() else { continue };
-                if self.encodings_shipped.insert(enc.clone()) {
-                    if let Some(path) = self.finder.find(&enc, "", "fonts/enc") {
-                        self.print_char(b'{');
-                        self.print(&path.display().to_string());
-                        self.print_char(b'}');
-                    }
+        if self.map_encodings.is_none() {
+            self.map_encodings = Some(crate::pdf::map_encodings(&self.finder));
+        }
+        let Some(font) = self.fonts.get(f as usize) else { return };
+        let name = String::from_utf8_lossy(&font.name).into_owned();
+        // A virtual font's encodings are those of the fonts it draws with.
+        let mut names = vec![name.clone()];
+        if !self.map_encodings.as_ref().is_some_and(|m| m.contains_key(&name)) {
+            names = crate::vf::base_names(&self.finder, &name);
+        }
+        for name in names {
+            let Some(enc) = self.map_encodings.as_ref().and_then(|m| m.get(&name)).cloned() else { continue };
+            if self.encodings_shipped.insert(enc.clone()) {
+                if let Some(path) = self.finder.find(&enc, "", "fonts/enc") {
+                    self.print_char(b'{');
+                    self.print(&path.display().to_string());
+                    self.print_char(b'}');
                 }
             }
         }
@@ -1105,13 +1087,22 @@ impl Engine {
     /// Executes \openout, \write and \closeout nodes in shipping order (§1366),
     /// and resolves pdfTeX's whatsits (late literals, colour stacks,
     /// \pdfsavepos), which need the position on the page.
-    fn run_whatsits(&mut self, p: &mut Node, hoff: Scaled, voff: Scaled, page_height: Scaled) {
+    fn run_whatsits(&mut self, p: &mut Node, hoff: Scaled, voff: Scaled, page_height: Scaled, pdf_out: bool) {
         let v0 = match p {
             Node::HList(b) | Node::VList(b) => b.height,
             _ => 0,
         };
-        let mut f = |w: &mut crate::node::Whatsit, h: Scaled, v: Scaled| {
+        let mut f = |x: crate::pdf::Visit| {
             use crate::node::Whatsit;
+            let (w, h, v) = match x {
+                crate::pdf::Visit::Font(font) => {
+                    if pdf_out {
+                        self.font_first_used(font);
+                    }
+                    return;
+                }
+                crate::pdf::Visit::Whatsit(w, h, v) => (w, h, v),
+            };
             match w {
                 Whatsit::Open { .. } | Whatsit::Write { .. } | Whatsit::Close { .. } => self.out_what(w),
                 Whatsit::LateSpecial { toks } => {

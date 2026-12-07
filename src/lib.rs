@@ -18,6 +18,7 @@ pub mod rawvec;
 pub mod pdfext;
 pub mod image;
 pub mod pdfread;
+pub mod regex;
 pub mod shell;
 pub mod synctex;
 pub mod vf;

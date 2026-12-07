@@ -1285,14 +1285,35 @@ impl Engine {
                 }
             }
             PDF_MATCH_CODE => {
-                self.scan_keyword("icase");
+                let icase = self.scan_keyword("icase");
+                let mut sub = -1;
                 if self.scan_keyword("subcount") {
                     self.scan_int();
+                    sub = self.cur_val;
                 }
-                self.scan_pdf_ext_string();
-                self.scan_pdf_ext_string();
-                // regular expressions are not supported yet
-                b"-1".to_vec()
+                let save_cs = self.cur_cs;
+                let pat = self.scan_pdf_ext_string();
+                self.cur_cs = save_cs;
+                let s = self.scan_pdf_ext_string();
+                // pdfTeX's `matchstrings` (TRE, POSIX extended syntax).
+                match crate::regex::Regex::new(&pat, icase) {
+                    Err(msg) => {
+                        self.pdf.last_match.clear();
+                        self.pdf_warning("\\pdfmatch", &msg, true, true);
+                        b"-1".to_vec()
+                    }
+                    Ok(re) => match re.find(&s) {
+                        Some(caps) => {
+                            let n = if sub > 0 { (sub as usize).min(caps.len()) } else { caps.len() };
+                            self.pdf.last_match = caps[..n].iter().map(|c| c.map(|(a, b)| (a, s[a..b].to_vec()))).collect();
+                            b"1".to_vec()
+                        }
+                        None => {
+                            self.pdf.last_match.clear();
+                            b"0".to_vec()
+                        }
+                    },
+                }
             }
             PDF_LAST_MATCH_CODE => {
                 self.scan_int();
@@ -1300,8 +1321,16 @@ impl Engine {
                     self.print_err("Bad match number");
                     self.help(&["Since I expected zero or a positive number,", "I changed this one to zero."]);
                     self.int_error(self.cur_val);
+                    self.cur_val = 0;
                 }
-                b"-1->".to_vec()
+                match self.pdf.last_match.get(self.cur_val as usize) {
+                    Some(Some((pos, text))) => {
+                        let mut v = format!("{pos}->").into_bytes();
+                        v.extend_from_slice(text);
+                        v
+                    }
+                    _ => b"-1->".to_vec(),
+                }
             }
             PDF_STRCMP_CODE => {
                 let save_cs = self.cur_cs;

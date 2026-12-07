@@ -22,7 +22,7 @@ TIMEOUT = 180
 def engine_cmd(engine, name):
     if engine == 'ref':
         return ['pdflatex', '-interaction=nonstopmode', '-file-line-error', name]
-    return [BIN, '--quiet', '--latex', name]
+    return [BIN, '--quiet', '--latex', '--file-line-error', name]
 
 def run(cmd, cwd, env=None):
     t = time.monotonic()

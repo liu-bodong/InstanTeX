@@ -1806,12 +1806,20 @@ fn glue_step(b: GlueSet, g: &Glue, cur_glue: &mut f64, cur_g: &mut Scaled) -> Sc
     d
 }
 
+/// What `walk_whatsits` meets: a whatsit with its position, or a character
+/// of a font.
+pub enum Visit<'a> {
+    Whatsit(&'a mut Whatsit, Scaled, Scaled),
+    Font(u16),
+}
+
 /// Visits the whatsits of a box being shipped, in the order `hlist_out` and
 /// `vlist_out` meet them, with the position (h, v) where each is output, in
 /// sp, for the box placed with its reference point at (h0, v0) (`v0` is the
 /// baseline of an hbox and the top of a vbox plus its height, as in TeX).
-/// Leader boxes are visited once.
-pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+/// Leader boxes are visited once. Characters are reported by their font, so
+/// that what pdfTeX prints when a font is first used comes in order.
+pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(Visit)) {
     match n {
         Node::HList(b) => walk_h(b, h0, v0, f),
         Node::VList(b) => walk_v(b, h0, v0, f),
@@ -1819,7 +1827,7 @@ pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(&mu
     }
 }
 
-fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(Visit)) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     for p in b.list.iter_mut() {
@@ -1838,10 +1846,10 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
                 }
                 cur_h += bx.width;
             }
-            Node::Char { .. } | Node::Lig { .. } => {}
+            Node::Char { font, .. } | Node::Lig { font, .. } => f(Visit::Font(*font)),
             Node::Rule { width, .. } => cur_h += *width,
             Node::Whatsit(w) => {
-                f(w, cur_h, base_line);
+                f(Visit::Whatsit(w, cur_h, base_line));
                 if let Whatsit::PdfRefXForm { width, .. } | Whatsit::PdfRefXImage { width, .. } = w {
                     cur_h += *width;
                 }
@@ -1859,7 +1867,7 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
     }
 }
 
-fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut Whatsit, Scaled, Scaled)) {
+fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(Visit)) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     let left_edge = cur_h;
@@ -1889,10 +1897,10 @@ fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut 
                 if let Whatsit::PdfRefXForm { height, depth, .. } | Whatsit::PdfRefXImage { height, depth, .. } = w {
                     let (ht, dp) = (*height, *depth);
                     cur_v += ht;
-                    f(w, left_edge, cur_v);
+                    f(Visit::Whatsit(w, left_edge, cur_v));
                     cur_v += dp;
                 } else {
-                    f(w, left_edge, cur_v);
+                    f(Visit::Whatsit(w, left_edge, cur_v));
                 }
             }
             Node::Glue { glue: g, leader, .. } => {

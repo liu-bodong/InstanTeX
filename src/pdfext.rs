@@ -103,6 +103,8 @@ pub struct PdfState {
     pub images_written: std::collections::HashSet<i32>,
     /// Names to print once the page being shipped has been announced.
     pub image_notes: Vec<String>,
+    /// \pdfmatch's last match: the position and text of the match and its groups.
+    pub last_match: Vec<Option<(usize, Vec<u8>)>>,
 }
 
 impl Default for PdfState {
@@ -140,6 +142,7 @@ impl Default for PdfState {
             glyph_to_unicode: HashMap::new(),
             images_written: Default::default(),
             image_notes: Vec::new(),
+            last_match: Vec::new(),
         }
     }
 }
@@ -1065,10 +1068,7 @@ impl Engine {
             return;
         };
         let res = self.eq.int[int::PDF_IMAGE_RESOLUTION];
-        let shown = match path.strip_prefix(&self.finder.cwd) {
-            Ok(rel) => format!("./{}", rel.display()),
-            Err(_) => path.display().to_string(),
-        };
+        let shown = self.finder.shown_name(&path);
         let mut warnings = Vec::new();
         let max_minor = if self.eq.int[int::PDF_INCLUSION_ERRORLEVEL] < 0 { -1 } else { self.eq.int[int::PDF_MINOR_VERSION] };
         let read = crate::image::Image::read(&path, page, pdf_box, max_minor, attr, w, h, d, res, &mut |m| warnings.push(m));

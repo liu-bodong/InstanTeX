@@ -185,6 +185,16 @@ impl FileFinder {
         })
     }
 
+    /// A found file's name as kpathsea gives it to TeX: `./name` for a file
+    /// under the working directory, `../name` above it, else the full path.
+    pub fn shown_name(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.cwd) {
+            Ok(rel) if rel.starts_with("..") => rel.display().to_string(),
+            Ok(rel) => format!("./{}", rel.display()),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
     /// Finds `name`, trying `name` then `name + ext` (when `name` has no extension).
     /// `subdir_hint` prefers paths containing that component (e.g. "fonts/tfm").
     /// A name that `openin_any` refuses (see `name_ok`) is not found.
