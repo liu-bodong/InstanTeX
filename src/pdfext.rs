@@ -128,6 +128,14 @@ pub struct PdfState {
     /// Fonts given \pdfnobuiltintounicode: no ToUnicode CMap from their built-in encoding.
     pub nobuiltin_tounicode: std::collections::HashSet<usize>,
     pub ximage_count: i32,
+    /// `fixed_decimal_digits`: \pdfdecimaldigits when the first page was shipped.
+    pub decimal_digits: Option<u8>,
+    /// The positions of the open \\pdfsave's of the page or form being shipped.
+    #[serde(skip)]
+    pub pos_stack: Vec<(Scaled, Scaled)>,
+    /// The height of the page after which each form was shipped: pdfTeX's
+    /// `cur_page_height`, which a form's text moves the origin to.
+    pub form_page_height: HashMap<i32, Scaled>,
     /// Forms whose whatsits have been resolved, and forms referenced on the
     /// page being shipped that are still to be resolved (pdfTeX's
     /// `pdf_xform_list`).
@@ -176,6 +184,9 @@ impl Default for PdfState {
             xobj_names: HashMap::new(),
             xform_count: 0,
             nobuiltin_tounicode: Default::default(),
+            decimal_digits: None,
+            form_page_height: HashMap::new(),
+            pos_stack: Vec::new(),
             ximage_count: 0,
             forms_shipped: Default::default(),
             forms_pending: Vec::new(),
@@ -285,6 +296,17 @@ impl Engine {
         self.error();
         self.fatal = Some(format!("pdfTeX error ({t}): {p}"));
         self.stop_requested = true;
+    }
+
+    /// web2c's `pdftex_warn`, with no file open.
+    pub fn pdftex_warn(&mut self, m: &str) {
+        self.print_ln();
+        self.print_ln();
+        self.print("pdfTeX warning: ");
+        self.print(self.invocation_name);
+        self.print(": ");
+        self.print(m);
+        self.print_ln();
     }
 
     pub fn pdf_warning(&mut self, t: &str, p: &str, prepend_nl: bool, append_nl: bool) {
@@ -931,9 +953,7 @@ impl Engine {
                         // pdfTeX's `pdftex_warn`, with no file open.
                         self.print_ln();
                         self.print_ln();
-                        self.print("pdfTeX warning: pdflatex: ");
-                        self.print(&m);
-                        self.print_ln();
+                        self.pdftex_warn(&m);
                     }
                 }
             }
@@ -1144,7 +1164,9 @@ impl Engine {
             // pdfTeX's `pdftex_warn` starts with two line ends.
             self.print_ln();
             self.print_ln();
-            self.print("pdfTeX warning: pdflatex (file ");
+            self.print("pdfTeX warning: ");
+            self.print(self.invocation_name);
+            self.print(" (file ");
             self.print(&shown);
             self.print("): ");
             self.print(&m);
@@ -1287,6 +1309,19 @@ impl Engine {
                 self.pdf.last_x_pos = h;
                 self.pdf.last_y_pos = v;
             }
+            // utils.c's `checkpdfsave` and `checkpdfrestore`: a restore should be
+            // where its save was. (pos is in PDF coordinates; the differences
+            // are TeX's, which go down.)
+            Whatsit::PdfSave => self.pdf.pos_stack.push(pos),
+            Whatsit::PdfRestore => match self.pdf.pos_stack.pop() {
+                None => self.pdftex_warn("\\pdfrestore: missing \\pdfsave"),
+                Some((h0, v0)) => {
+                    let (dh, dv) = (pos.0 - h0, v0 - pos.1);
+                    if dh != 0 || dv != 0 {
+                        self.pdftex_warn(&format!("Misplaced \\pdfrestore by ({}sp, {}sp)", dh as u32, dv as u32));
+                    }
+                }
+            },
             _ => {}
         }
     }

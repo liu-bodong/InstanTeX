@@ -265,6 +265,8 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
         eprintln!("start {:?}", t0.elapsed());
     }
     e.file_line_error = o.file_line_error;
+    // What web2c's warnings call the program (`kpse_invocation_name`).
+    e.invocation_name = if matches!(fmt.as_deref(), Some("pdflatex" | "latex")) { "pdflatex" } else { "pdftex" };
     if o.synctex {
         e.synctex = Some(Default::default());
     }
@@ -321,6 +323,7 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             compress: e.eq.int[instantex::eqtb::int::PDF_COMPRESS_LEVEL] != 0 || !e.etex,
             pk_resolution: e.eq.int[instantex::eqtb::int::PDF_PK_RESOLUTION],
             pk_mode,
+            invocation_name: e.invocation_name,
         };
         let instantex::pdf::PdfResult { data, files, warnings } = instantex::pdf::write_pdf(&e.shipped, &e.fonts, &e.finder, &doc);
         // pdfTeX lists the font files it embedded; TeX and DVI mode do not.

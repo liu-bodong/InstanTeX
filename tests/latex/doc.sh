@@ -2,6 +2,7 @@
 # Typesets LaTeX documents with pdflatex and with InstanTeX (from its own
 # pdflatex format, built into a temporary cache) and compares the logs,
 # ignoring the banner, pdfTeX's font map line and the closing statistics.
+# It checks that the page content streams are pdflatex's (see streams.py).
 # With poppler's pdffonts installed, it also checks that every font is
 # embedded and that the PDF is no more than 10% larger than pdflatex's.
 #   tests/latex/doc.sh [N]   shows the first N lines of a mismatch
@@ -28,6 +29,13 @@ for doc in hello bench microtype; do
     echo "PASS latex $doc ($(wc -l < "$work/$doc/a.txt") log lines)"
   else
     echo "FAIL latex $doc ($work/$doc)"; head -"${1:-40}" "$work/$doc/d.txt"; fail=1
+  fi
+  python3 "$here/streams.py" "$work/$doc/ref/$doc.pdf" > "$work/$doc/sa.txt"
+  python3 "$here/streams.py" "$work/$doc/$doc.pdf" > "$work/$doc/sb.txt"
+  if diff "$work/$doc/sa.txt" "$work/$doc/sb.txt" > "$work/$doc/sd.txt"; then
+    echo "PASS latex $doc page contents ($(grep -c . "$work/$doc/sa.txt") lines)"
+  else
+    echo "FAIL latex $doc page contents ($work/$doc/sd.txt)"; head -"${1:-40}" "$work/$doc/sd.txt" | cut -c1-300; fail=1
   fi
   if command -v pdffonts >/dev/null; then
     missing=$(pdffonts "$work/$doc/$doc.pdf" | awk 'NR>2 && $(NF-4)!="yes"')

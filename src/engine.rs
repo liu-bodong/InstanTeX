@@ -74,6 +74,8 @@ pub struct GroupData {
 
 #[derive(Clone)]
 pub struct Engine {
+    /// The name pdfTeX's warnings give the program: pdflatex or pdftex.
+    pub invocation_name: &'static str,
     // --- equivalents and grouping
     pub eq: Eqtb,
     pub cur_level: u16,
@@ -333,6 +335,7 @@ impl Engine {
             ini_version: true,
             dump_requested: false,
             map_file_reported: false,
+            invocation_name: "pdftex",
             checkpoint: None,
             term_record: None,
             resumed: false,

@@ -949,6 +949,9 @@ impl Engine {
     /// TeX's `ship_out` (§638): reports the page, performs \write/\openout/\closeout,
     /// and hands the box to the back end.
     pub fn ship_out(&mut self, p: Node) {
+        if self.pdf.decimal_digits.is_none() {
+            self.pdf.decimal_digits = Some(self.eq.int[int::PDF_DECIMAL_DIGITS].clamp(0, 4) as u8);
+        }
         if self.eq.int[int::TRACING_OUTPUT] > 0 {
             self.print_nl("");
             self.print_ln();
@@ -1024,8 +1027,9 @@ impl Engine {
                 None
             };
             let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
+            self.pdf.pos_stack.clear();
             self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
-            self.run_form_whatsits(pdf_out);
+            self.run_form_whatsits(pdf_out, ph);
             let mut page_group = false;
             for (name, group) in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
@@ -1034,7 +1038,7 @@ impl Engine {
                     if page_group && self.eq.int[int::PDF_SUPPRESS_WARNING_PAGE_GROUP] <= 0 {
                         self.print_ln();
                         self.print_ln();
-                        self.print(&format!("pdfTeX warning: pdflatex (file {name}): PDF inclusion: multiple pdfs with page group included in a single page"));
+                        self.print(&format!("pdfTeX warning: {} (file {name}): PDF inclusion: multiple pdfs with page group included in a single page", self.invocation_name));
                         self.print_ln();
                     }
                     page_group = true;
@@ -1127,9 +1131,11 @@ impl Engine {
 
     /// Resolves the whatsits of the forms first used on the page just shipped,
     /// and of forms they use in turn, after the page, as pdfTeX ships them.
-    fn run_form_whatsits(&mut self, pdf_out: bool) {
+    fn run_form_whatsits(&mut self, pdf_out: bool, page_height: Scaled) {
         while !self.pdf.forms_pending.is_empty() {
             for n in std::mem::take(&mut self.pdf.forms_pending) {
+                self.pdf.form_page_height.insert(n, page_height);
+                self.pdf.pos_stack.clear();
                 let Some(crate::pdfext::PdfObj::XForm { b, height, depth, .. }) = self.pdf.objs.get_mut(&n) else { continue };
                 let mut bx = std::mem::replace(b, Box::new(Node::Penalty(0)));
                 let h = *height + *depth;
@@ -1158,11 +1164,11 @@ impl Engine {
         let mut f = |x: crate::pdf::Visit| {
             use crate::node::Whatsit;
             let (w, h, v) = match x {
-                crate::pdf::Visit::Font(font) => {
+                crate::pdf::Visit::Char(font, ch) => {
                     if pdf_out {
                         self.font_first_used(font);
                     }
-                    return;
+                    return self.fonts.get(font as usize).map_or(0, |x| x.char_width(ch));
                 }
                 crate::pdf::Visit::Whatsit(w, h, v) => (w, h, v),
             };
@@ -1184,6 +1190,7 @@ impl Engine {
                 Whatsit::Language { .. } => {}
                 _ => self.pdf_ship_whatsit(w, (hoff + h, page_height - (voff + v))),
             }
+            0
         };
         crate::pdf::walk_whatsits(p, 0, v0, &mut f);
     }

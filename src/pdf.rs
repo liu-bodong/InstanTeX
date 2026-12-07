@@ -22,6 +22,55 @@ fn bp(s: Scaled) -> f64 {
     s as f64 / SP_PER_BP
 }
 
+const ONE_BP: Scaled = 65782;
+const ONE_HUNDRED_BP: Scaled = 6578176;
+const TEN_POW: [i64; 10] = [1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000];
+
+/// pdfTeX's `divide_scaled`: `s/m` times `10^dd`, rounded, and `scaled_out`,
+/// the multiple of `m/10^dd` that stands for.
+fn divide_scaled_out(s: Scaled, m: Scaled, dd: i32) -> (i32, Scaled) {
+    let neg = (s < 0) != (m < 0);
+    let (sa, ma) = (s.unsigned_abs() as i64, m.unsigned_abs() as i64);
+    if ma == 0 {
+        return (0, 0);
+    }
+    let (mut q, mut r) = (sa / ma, sa % ma);
+    for _ in 0..dd {
+        q = 10 * q + (10 * r) / ma;
+        r = (10 * r) % ma;
+    }
+    if 2 * r >= ma {
+        q += 1;
+        r -= ma;
+    }
+    let out = (sa - r / TEN_POW[dd as usize]) as Scaled;
+    if neg {
+        (-(q as i32), -out)
+    } else {
+        (q as i32, out)
+    }
+}
+
+/// pdfTeX's `pdf_print_real`: `m/10^d` without trailing zeros.
+fn print_real(out: &mut String, m: i64, d: u32) {
+    let mut m = m;
+    if m < 0 {
+        out.push('-');
+        m = -m;
+    }
+    let p = TEN_POW[d as usize];
+    let _ = write!(out, "{}", m / p);
+    let f = m % p;
+    if f > 0 {
+        let mut digits = format!("{:0width$}", f, width = d as usize);
+        while digits.ends_with('0') {
+            digits.pop();
+        }
+        out.push('.');
+        out.push_str(&digits);
+    }
+}
+
 /// Writes `x` with at most three decimals, without trailing zeros.
 fn num(out: &mut String, x: f64) {
     let mut m = (x * 1000.0).round() as i64;
@@ -659,7 +708,10 @@ struct DestOut {
 /// What rendering a page or form produces besides the content stream.
 #[derive(Default)]
 struct Rendered {
+    /// Characters used, by font object (see `Out::share`).
     used_fonts: Vec<CharSet>,
+    /// The font objects used, in order, each with the first font drawn with it.
+    font_list: Vec<(usize, usize)>,
     xobjects: Vec<i32>,
     annots: Vec<(Option<i32>, String)>,
     dests: Vec<DestOut>,
@@ -691,18 +743,35 @@ struct Out<'a> {
     /// Resource-name numbers of forms and images.
     names: &'a HashMap<i32, i32>,
     c: String,
-    in_text: bool,
-    cur_font: Option<usize>,
-    /// The horizontal scale of the text matrix, for expanded fonts.
-    cur_scale: f64,
-    in_tj: bool,
-    /// PDF's idea of the current text x (bp), and the baseline y (bp) of the open run.
-    pdf_x: f64,
-    pdf_y: f64,
     used: Vec<CharSet>,
-    /// TeX origin in PDF coordinates (bp).
+    /// The font whose object each font is drawn with (`pdf_font_num`).
+    share: &'a [usize],
+    font_list: Vec<(usize, usize)>,
+    /// TeX origin in PDF coordinates (bp), for annotations and destinations.
     ox: f64,
     oy: f64,
+    /// pdfTeX's page description state (§32c): positions here are its "DVI"
+    /// coordinates, `hoff + h` and `voff + v` for this writer's `h` and `v`.
+    hoff: Scaled,
+    voff: Scaled,
+    /// `cur_page_height`, `fixed_decimal_digits` and `min_bp_val`.
+    page_height: Scaled,
+    digits: u32,
+    min_bp_val: Scaled,
+    origin_h: Scaled,
+    origin_v: Scaled,
+    pdf_h: Scaled,
+    pdf_v: Scaled,
+    tj_start_h: Scaled,
+    delta_h: Scaled,
+    doing_text: bool,
+    doing_string: bool,
+    /// The font being drawn with and its expansion (`pdf_f`), the font and
+    /// size of the last `Tf`, and the text matrix's `a` less 1000.
+    pdf_f: Option<(usize, i32)>,
+    last_f: Option<usize>,
+    last_fs: Scaled,
+    cur_tm_a: i32,
     cur_s: i32,
     links: Vec<LinkRec>,
     annots: Vec<Annot>,
@@ -719,21 +788,38 @@ struct Out<'a> {
 }
 
 impl<'a> Out<'a> {
-    fn new(fonts: &'a [Font], st: &'a crate::pdfext::PdfState, ox: f64, oy: f64) -> Out<'a> {
+    /// A writer for a page or form `height` tall whose box starts `hoff` right
+    /// of and `voff` below its top left corner. Text moves the origin to
+    /// `page_height` (for forms, the height of the page they were shipped after).
+    fn new(fonts: &'a [Font], st: &'a crate::pdfext::PdfState, share: &'a [usize], hoff: Scaled, voff: Scaled, height: Scaled, page_height: Scaled) -> Out<'a> {
+        let digits = st.decimal_digits.unwrap_or(3) as u32;
         Out {
             fonts,
             objs: &st.objs,
             names: &st.xobj_names,
             c: String::with_capacity(8192),
-            in_text: false,
-            cur_font: None,
-            cur_scale: 1.0,
-            in_tj: false,
-            pdf_x: 0.0,
-            pdf_y: f64::NAN,
             used: vec![CharSet::default(); fonts.len()],
-            ox,
-            oy,
+            share,
+            font_list: Vec::new(),
+            ox: bp(hoff),
+            oy: bp(height) - bp(voff),
+            hoff,
+            voff,
+            page_height,
+            digits,
+            min_bp_val: divide_scaled_out(ONE_HUNDRED_BP, TEN_POW[digits as usize + 2] as Scaled, 0).0,
+            origin_h: 0,
+            origin_v: height,
+            pdf_h: 0,
+            pdf_v: height,
+            tj_start_h: 0,
+            delta_h: 0,
+            doing_text: false,
+            doing_string: false,
+            pdf_f: None,
+            last_f: None,
+            last_fs: 0,
+            cur_tm_a: 0,
             cur_s: -1,
             links: Vec::new(),
             annots: Vec::new(),
@@ -756,18 +842,193 @@ impl<'a> Out<'a> {
         self.oy - bp(v)
     }
 
-    fn close_tj(&mut self) {
-        if self.in_tj {
+    /// pdfTeX's `pdf_print_bp`.
+    fn print_bp(&mut self, s: Scaled) {
+        let d = self.digits;
+        print_real(&mut self.c, divide_scaled_out(s, ONE_HUNDRED_BP, d as i32 + 2).0 as i64, d);
+    }
+
+    /// Like `print_bp`, returning the scaled value printed (`scaled_out`).
+    fn print_bp_out(&mut self, s: Scaled) -> Scaled {
+        let d = self.digits;
+        let (q, out) = divide_scaled_out(s, ONE_HUNDRED_BP, d as i32 + 2);
+        print_real(&mut self.c, q as i64, d);
+        out
+    }
+
+    /// `pdf_print_nl`: a newline unless one was just written.
+    fn print_nl(&mut self) {
+        if !self.c.ends_with('\n') {
+            self.c.push('\n');
+        }
+    }
+
+    /// `pdf_set_origin`: moves the origin to (`h`, `v`) for good.
+    fn set_origin(&mut self, h: Scaled, v: Scaled) {
+        if (h - self.origin_h).abs() >= self.min_bp_val || (v - self.origin_v).abs() >= self.min_bp_val {
+            self.c.push_str("1 0 0 1 ");
+            self.origin_h += self.print_bp_out(h - self.origin_h);
+            self.c.push(' ');
+            self.origin_v -= self.print_bp_out(self.origin_v - v);
+            self.c.push_str(" cm\n");
+        }
+        self.pdf_h = self.origin_h;
+        self.tj_start_h = self.pdf_h;
+        self.pdf_v = self.origin_v;
+    }
+
+    /// `pdf_set_origin_temp`: moves the origin inside a `q`...`Q` group.
+    fn set_origin_temp(&mut self, h: Scaled, v: Scaled) {
+        if (h - self.origin_h).abs() >= self.min_bp_val || (v - self.origin_v).abs() >= self.min_bp_val {
+            self.c.push_str("1 0 0 1 ");
+            self.print_bp(h - self.origin_h);
+            self.c.push(' ');
+            self.print_bp(self.origin_v - v);
+            self.c.push_str(" cm\n");
+        }
+    }
+
+    fn end_string(&mut self) {
+        if self.doing_string {
+            self.c.push_str(")]TJ");
+            self.doing_string = false;
+        }
+    }
+
+    fn end_string_nl(&mut self) {
+        if self.doing_string {
             self.c.push_str(")]TJ\n");
-            self.in_tj = false;
+            self.doing_string = false;
         }
     }
 
     fn end_text(&mut self) {
-        self.close_tj();
-        if self.in_text {
+        if self.doing_text {
+            self.end_string_nl();
             self.c.push_str("ET\n");
-            self.in_text = false;
+            self.doing_text = false;
+        }
+    }
+
+    fn begin_text(&mut self) {
+        self.set_origin(0, self.page_height);
+        self.c.push_str("BT\n");
+        self.doing_text = true;
+        self.pdf_f = None;
+        self.last_f = None;
+        self.last_fs = 0;
+        self.doing_string = false;
+        self.cur_tm_a = 0;
+    }
+
+    /// `pdf_font_size[f]`: the size in sp, rounded to what `Tf` prints.
+    fn font_size(&self, f: usize) -> Scaled {
+        divide_scaled_out(self.fonts[f].size, ONE_HUNDRED_BP, 6).1
+    }
+
+    /// `pdf_set_font` (which leaves `pdf_f` alone in pdfTeX 1.40.25).
+    fn set_font(&mut self, f: usize) {
+        let k = self.share[f];
+        if !self.font_list.iter().any(|&(x, _)| x == k) {
+            self.font_list.push((k, f));
+        }
+        let size = self.fonts[f].size;
+        if self.last_f == Some(k) && self.last_fs == size {
+            return;
+        }
+        let _ = write!(self.c, "/F{k} ");
+        print_real(&mut self.c, divide_scaled_out(size, ONE_HUNDRED_BP, 6).0 as i64, 4);
+        self.c.push_str(" Tf");
+        self.last_f = Some(k);
+        self.last_fs = size;
+    }
+
+    /// `pdf_set_textmatrix`, for the character of `f` expanded by `e` at (`h`, `v`).
+    fn set_textmatrix(&mut self, dv: i32, dv_out: Scaled, f: usize, e: i32, h: Scaled, v: Scaled) {
+        self.c.push(' ');
+        let new_a = if self.pdf_f == Some((f, e)) { self.cur_tm_a } else { e };
+        if new_a != 0 || self.cur_tm_a != 0 {
+            print_real(&mut self.c, 1000 + new_a as i64, 3);
+            self.c.push_str(" 0 0 1 ");
+            self.pdf_h = self.origin_h + self.print_bp_out(h - self.origin_h);
+            self.c.push(' ');
+            self.pdf_v = self.origin_v - self.print_bp_out(self.origin_v - v);
+            self.c.push_str(" Tm");
+            self.cur_tm_a = new_a;
+        } else {
+            self.pdf_h = self.tj_start_h + self.print_bp_out(h - self.tj_start_h);
+            self.c.push(' ');
+            print_real(&mut self.c, dv as i64, self.digits);
+            self.pdf_v -= dv_out;
+            self.c.push_str(" Td");
+        }
+        self.tj_start_h = self.pdf_h;
+        self.delta_h = 0;
+    }
+
+    /// `pdf_begin_string` of pdfTeX 1.40.25, for a character of `f` expanded
+    /// by `e` at (`h`, `v`).
+    fn begin_string(&mut self, f: usize, e: i32, h: Scaled, v: Scaled) {
+        if !self.doing_text {
+            self.begin_text();
+        }
+        if self.pdf_f != Some((f, e)) {
+            self.end_string();
+            self.set_font(f);
+        }
+        let fs = self.font_size(f);
+        let (s, s_out) = if self.cur_tm_a == 0 {
+            divide_scaled_out(h - (self.tj_start_h + self.delta_h), fs, 3)
+        } else {
+            let a = self.cur_tm_a;
+            let s = divide_scaled_out(crate::arith::round_xn_over_d(h - (self.tj_start_h + self.delta_h), 1000, 1000 + a), fs, 3).0;
+            let mut s_out = 0;
+            if s.abs() < 0o100000 {
+                s_out = crate::arith::round_xn_over_d(crate::arith::round_xn_over_d(fs, s.abs(), 1000), 1000 + a, 1000);
+                if s < 0 {
+                    s_out = -s_out;
+                }
+            }
+            (s, s_out)
+        };
+        let (dv, dv_out) = if (v - self.pdf_v).abs() >= self.min_bp_val { divide_scaled_out(self.pdf_v - v, ONE_HUNDRED_BP, self.digits as i32 + 2) } else { (0, 0) };
+        let mut s = s;
+        if self.pdf_f != Some((f, e)) || dv != 0 || s.abs() >= 0o100000 {
+            self.end_string();
+            self.set_textmatrix(dv, dv_out, f, e, h, v);
+            self.pdf_f = Some((f, e));
+            s = 0;
+        }
+        if !self.doing_string {
+            self.c.push_str(" [");
+            if s == 0 {
+                self.c.push('(');
+            }
+        }
+        if s != 0 {
+            if self.doing_string {
+                self.c.push(')');
+            }
+            let _ = write!(self.c, "{}", -s);
+            self.c.push('(');
+            self.delta_h += s_out;
+        }
+        self.doing_string = true;
+    }
+
+    /// `adv_char_width`, for a character `w` wide.
+    fn adv_char_width(&mut self, f: usize, w: Scaled) {
+        let fs = self.font_size(f);
+        if self.cur_tm_a == 0 {
+            self.delta_h += divide_scaled_out(w, fs, 4).1;
+        } else {
+            let a = self.cur_tm_a;
+            let s = divide_scaled_out(crate::arith::round_xn_over_d(w, 1000, 1000 + a), fs, 4).0;
+            let mut s_out = crate::arith::round_xn_over_d(crate::arith::round_xn_over_d(fs, s.abs(), 10000), 1000 + a, 1000);
+            if s < 0 {
+                s_out = -s_out;
+            }
+            self.delta_h += s_out;
         }
     }
 
@@ -804,72 +1065,52 @@ impl<'a> Out<'a> {
             }
             return;
         }
-        let font = &self.fonts[f];
-        let fs = bp(font.size);
-        let (x, y) = (self.x(h), self.y(v));
-        if !self.in_text {
-            self.c.push_str("BT\n");
-            self.in_text = true;
-            self.pdf_y = f64::NAN;
-        }
-        let scale = (1000 + e) as f64 / 1000.0;
-        if self.cur_font != Some(f) || self.cur_scale != scale {
-            self.cur_scale = scale;
-            self.close_tj();
-            let _ = write!(self.c, "/F{f} ");
-            num(&mut self.c, fs);
-            self.c.push_str(" Tf\n");
-            self.cur_font = Some(f);
-            self.pdf_y = f64::NAN;
-        }
-        self.used[f].insert(c as u8);
-        let adj = if fs > 0.0 { (self.pdf_x - x) * 1000.0 / (fs * scale) } else { 0.0 };
-        if self.in_tj && (self.pdf_y - y).abs() < 1e-6 && adj.abs() < 30000.0 {
-            if adj.abs() >= 0.01 {
-                self.c.push(')');
-                num(&mut self.c, adj);
-                self.c.push('(');
-            }
-        } else {
-            self.close_tj();
-            num(&mut self.c, scale);
-            self.c.push_str(" 0 0 1 ");
-            num(&mut self.c, x);
-            self.c.push(' ');
-            num(&mut self.c, y);
-            self.c.push_str(" Tm [(");
-            self.in_tj = true;
-            self.pdf_y = y;
-        }
+        self.used[self.share[f]].insert(c as u8);
+        let (dh, dv) = (self.hoff + h, self.voff + v);
+        self.begin_string(f, e, dh, dv);
+        // `pdf_print_char`
         let b = c as u8;
-        match b {
-            b'(' | b')' | b'\\' => {
-                self.c.push('\\');
-                self.c.push(b as char);
-            }
-            32..=126 => self.c.push(b as char),
-            _ => {
-                let _ = write!(self.c, "\\{:03o}", b);
-            }
+        if b <= 32 || b == b'\\' || b == b'(' || b == b')' || b > 127 {
+            let _ = write!(self.c, "\\{:03o}", b);
+        } else {
+            self.c.push(b as char);
         }
-        // Advance by the width PDF will use (from /Widths, rounded like we write it).
-        let w = font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0;
-        let w = (w * 1000.0).round() / 1000.0;
-        self.pdf_x = x + w * fs * scale / 1000.0;
+        let w = self.fonts[f].char_width(c);
+        let w = if e != 0 { crate::arith::round_xn_over_d(w, 1000 + e, 1000) } else { w };
+        self.adv_char_width(f, w);
     }
 
-    fn rule(&mut self, h: Scaled, v: Scaled, wd: Scaled, ht: Scaled) {
-        // (h, v) is the bottom-left corner in TeX coordinates.
+    /// `pdf_set_rule`: (h, v) is the bottom-left corner in TeX coordinates.
+    fn rule(&mut self, h: Scaled, v: Scaled, w: Scaled, ht: Scaled) {
+        let (x, y) = (self.hoff + h, self.voff + v);
         self.end_text();
-        let (x, y) = (self.x(h), self.y(v));
-        num(&mut self.c, x);
-        self.c.push(' ');
-        num(&mut self.c, y);
-        self.c.push(' ');
-        num(&mut self.c, bp(wd));
-        self.c.push(' ');
-        num(&mut self.c, bp(ht));
-        self.c.push_str(" re f\n");
+        self.c.push_str("q\n");
+        // `y - (h + 1)/2` with Pascal's real division, truncated to scaled by
+        // web2c's C: one sp lower than integer division when `h` is even.
+        let half = |a: Scaled, b: Scaled| ((2 * a as i64 + b as i64) / 2) as Scaled;
+        if ht <= ONE_BP {
+            self.set_origin_temp(x, half(y, -(ht + 1)));
+            self.c.push_str("[]0 d 0 J ");
+            self.print_bp(ht);
+            self.c.push_str(" w 0 0 m ");
+            self.print_bp(w);
+            self.c.push_str(" 0 l S\n");
+        } else if w <= ONE_BP {
+            self.set_origin_temp(half(x, w + 1), y);
+            self.c.push_str("[]0 d 0 J ");
+            self.print_bp(w);
+            self.c.push_str(" w 0 0 m 0 ");
+            self.print_bp(ht);
+            self.c.push_str(" l S\n");
+        } else {
+            self.set_origin_temp(x, y);
+            self.c.push_str("0 0 ");
+            self.print_bp(w);
+            self.c.push(' ');
+            self.print_bp(ht);
+            self.c.push_str(" re f\n");
+        }
+        self.c.push_str("Q\n");
     }
 
     /// pdfTeX's `literal`: `s` in one of the three modes, at (h, v).
@@ -877,54 +1118,34 @@ impl<'a> Out<'a> {
         match mode {
             SET_ORIGIN => {
                 self.end_text();
-                let (x, y) = (self.x(h), self.y(v));
-                let mut t = String::new();
-                t.push_str("1 0 0 1 ");
-                num(&mut t, x);
-                t.push(' ');
-                num(&mut t, y);
-                t.push_str(" cm\n");
-                self.c.push_str(&t);
-                self.c.push_str(&String::from_utf8_lossy(s));
-                self.c.push_str("\n1 0 0 1 ");
-                num(&mut self.c, -x);
-                self.c.push(' ');
-                num(&mut self.c, -y);
-                self.c.push_str(" cm\n");
+                self.set_origin(self.hoff + h, self.voff + v);
             }
-            DIRECT_PAGE => {
-                self.end_text();
-                self.c.push_str(&String::from_utf8_lossy(s));
-                self.c.push('\n');
-            }
-            _ => {
-                self.close_tj();
-                self.c.push_str(&String::from_utf8_lossy(s));
-                self.c.push('\n');
-            }
+            DIRECT_PAGE => self.end_text(),
+            _ => self.end_string_nl(),
         }
-        self.cur_font = None;
-        self.pdf_y = f64::NAN;
+        self.c.push_str(&String::from_utf8_lossy(s));
+        self.print_nl();
     }
 
+    /// `out_form` and `out_image`: the XObject's lower left corner at (h, v).
     fn place_xobject(&mut self, name: &str, n: i32, h: Scaled, v: Scaled, sx: Option<(Scaled, Scaled)>) {
         self.end_text();
-        let (x, y) = (self.x(h), self.y(v));
-        self.c.push_str("q ");
+        self.c.push_str("q\n");
         match sx {
+            // Images are unit squares (a PDF page included as an image is mapped to one).
             Some((w, ht)) => {
-                num(&mut self.c, bp(w));
+                print_real(&mut self.c, crate::microtype::ext_xn_over_d(w, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
                 self.c.push_str(" 0 0 ");
-                num(&mut self.c, bp(ht));
+                print_real(&mut self.c, crate::microtype::ext_xn_over_d(ht, 1_000_000, ONE_HUNDRED_BP) as i64, 4);
                 self.c.push(' ');
             }
             None => self.c.push_str("1 0 0 1 "),
         }
-        num(&mut self.c, x);
+        self.print_bp(self.hoff + h - self.origin_h);
         self.c.push(' ');
-        num(&mut self.c, y);
+        self.print_bp(self.origin_v - (self.voff + v));
         let k = self.names.get(&n).copied().unwrap_or(n);
-        let _ = writeln!(self.c, " cm /{name}{k} Do Q");
+        let _ = write!(self.c, " cm\n/{name}{k} Do\nQ\n");
         if !self.xobjects.contains(&n) {
             self.xobjects.push(n);
         }
@@ -1322,7 +1543,7 @@ impl<'a> Out<'a> {
             annots.push((a.obj, d));
         }
         let beads = self.beads.iter().map(|bd| (bd.id.clone(), bd.attr.clone(), self.pdf_rect(&bd.rect))).collect();
-        let r = Rendered { used_fonts: self.used, xobjects: self.xobjects, annots, dests: self.dests, beads };
+        let r = Rendered { used_fonts: self.used, font_list: self.font_list, xobjects: self.xobjects, annots, dests: self.dests, beads };
         (self.c, r)
     }
 }
@@ -1334,7 +1555,7 @@ fn write_threads(
     w: &mut Writer,
     st: &crate::pdfext::PdfState,
     beads: Vec<(crate::pdfext::DestId, Option<Vec<u8>>, usize, String)>,
-    page_ids: &[(usize, usize, Scaled, Scaled, Vec<usize>, Vec<i32>)],
+    page_ids: &[(usize, usize, Scaled, Scaled, Vec<usize>, Vec<i32>, Vec<(usize, usize)>)],
     warnings: &mut Vec<String>,
 ) -> usize {
     use crate::pdfext::DestId;
@@ -1377,7 +1598,7 @@ fn write_threads(
         list.push(t);
     }
     // Threads that an action names but no page has (pdfTeX's `pdf_fix_thread`).
-    if let Some(&(pid, _, pw, ph, _, _)) = page_ids.first() {
+    if let Some(&(pid, _, pw, ph, ..)) = page_ids.first() {
         for (id, &t) in named {
             let shown = match id {
                 DestId::Num(n) => format!("num{n}"),
@@ -1437,21 +1658,22 @@ pub struct DocInfo<'a> {
     /// `\pdfpkresolution` and `\pdfpkmode`, for METAFONT fonts.
     pub pk_resolution: i32,
     pub pk_mode: String,
+    /// What pdfTeX's warnings call the program.
+    pub invocation_name: &'static str,
 }
 
 /// Content stream for one page, plus what else it produced.
-fn render_page(pg: &ShippedPage, fonts: &[Font], doc: &DocInfo) -> (Vec<u8>, Rendered) {
+fn render_page(pg: &ShippedPage, fonts: &[Font], share: &[usize], doc: &DocInfo) -> (Vec<u8>, Rendered) {
     let (_, ph) = page_size(pg);
-    let mut out = Out::new(fonts, doc.pdf, bp(pg.h_offset), bp(ph) - bp(pg.v_offset));
+    let mut out = Out::new(fonts, doc.pdf, share, pg.h_offset, pg.v_offset, ph, ph);
     out.link_margin = doc.link_margin;
     out.dest_margin = doc.dest_margin;
     out.thread_margin = doc.thread_margin;
     if let Some(p) = &pg.pdf {
         if p.mag != 1000 && p.mag > 0 {
-            let m = p.mag as f64 / 1000.0;
-            num(&mut out.c, m);
+            print_real(&mut out.c, p.mag as i64, 3);
             out.c.push_str(" 0 0 ");
-            num(&mut out.c, m);
+            print_real(&mut out.c, p.mag as i64, 3);
             out.c.push_str(" 0 0 cm\n");
         }
         for (_, s) in &p.start_literals {
@@ -1478,7 +1700,7 @@ struct SharedDoc<'a, 'b>(&'a DocInfo<'b>);
 // SAFETY: as above; the document state is only read.
 unsafe impl Sync for SharedDoc<'_, '_> {}
 
-fn render_pages(pages: &[ShippedPage], fonts: &[Font], doc: &DocInfo) -> Vec<(Vec<u8>, Rendered)> {
+fn render_pages(pages: &[ShippedPage], fonts: &[Font], share: &[usize], doc: &DocInfo) -> Vec<(Vec<u8>, Rendered)> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
     let compress = doc.compress;
     let work = |chunk: &[ShippedPage], doc: &DocInfo| -> Vec<(Vec<u8>, Rendered)> {
@@ -1486,7 +1708,7 @@ fn render_pages(pages: &[ShippedPage], fonts: &[Font], doc: &DocInfo) -> Vec<(Ve
         chunk
             .iter()
             .map(|pg| {
-                let (data, r) = render_page(pg, fonts, doc);
+                let (data, r) = render_page(pg, fonts, share, doc);
                 (if compress { deflate(&mut c, &data) } else { data }, r)
             })
             .collect()
@@ -1539,9 +1761,27 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     w.buf.extend_from_slice(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8\n");
     let catalog = w.alloc();
     let pages_id = w.alloc();
+    // Fonts
+    let font_map = font_map(finder);
+    let map: HashMap<String, MapEntry> = fonts.iter().filter_map(|f| {
+        let name = String::from_utf8_lossy(&f.name).into_owned();
+        let e = font_map.get(&name)?;
+        Some((name, e))
+    }).collect();
+    // pdfTeX's `pdf_init_font`: Type 1 fonts loaded at several sizes share one
+    // font object, here the first one loaded.
+    let share: Vec<usize> = {
+        let mut first: HashMap<&[u8], usize> = HashMap::new();
+        fonts.iter().enumerate().map(|(f, font)| {
+            let scalable = map.get(String::from_utf8_lossy(&font.name).as_ref()).is_some_and(|e| e.pfb.is_some());
+            if scalable { *first.entry(&font.name[..]).or_insert(f) } else { f }
+        }).collect()
+    };
     let font_ids: Vec<usize> = (0..fonts.len()).map(|f| st.font_objs.get(&f).map_or_else(|| w.alloc(), |&n| n as usize)).collect();
     // Page content streams are independent, so build and compress them in parallel.
-    let rendered = render_pages(pages, fonts, doc);
+    let rendered = render_pages(pages, fonts, &share, doc);
+    // The font whose size each shared font object's /Widths use: the first drawn.
+    let mut width_font: HashMap<usize, usize> = HashMap::new();
     let mut used = vec![CharSet::default(); fonts.len()];
     let mut page_ids = Vec::new();
     let mut all_beads = Vec::new();
@@ -1549,6 +1789,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     for (pg, (data, r)) in pages.iter().zip(rendered) {
         for (a, b) in used.iter_mut().zip(&r.used_fonts) {
             a.union(b);
+        }
+        for &(k, f) in &r.font_list {
+            width_font.entry(k).or_insert(f);
         }
         let (pw, ph) = page_size(pg);
         let cid = w.alloc();
@@ -1572,7 +1815,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         for (id, attr, rect) in r.beads {
             all_beads.push((id, attr, pid, rect));
         }
-        page_ids.push((pid, cid, pw, ph, annot_ids, r.xobjects));
+        page_ids.push((pid, cid, pw, ph, annot_ids, r.xobjects, r.font_list));
     }
     // Forms render like pages, each with its own resources.
     let mut form_streams = Vec::new();
@@ -1580,7 +1823,8 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     objnums.sort();
     for &n in &objnums {
         if let Some(crate::pdfext::PdfObj::XForm { b, width, height, depth, .. }) = st.objs.get(n) {
-            let mut out = Out::new(fonts, st, 0.0, bp(*height + *depth));
+            let fh = *height + *depth;
+            let mut out = Out::new(fonts, st, &share, 0, 0, fh, st.form_page_height.get(n).copied().unwrap_or(fh));
             match &**b {
                 Node::VList(bx) => out.vlist_out(bx, 0, bx.height),
                 Node::HList(bx) => out.hlist_out(bx, 0, bx.height),
@@ -1589,6 +1833,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             let (c, r) = out.finish();
             for (a, b) in used.iter_mut().zip(&r.used_fonts) {
                 a.union(b);
+            }
+            for &(k, f) in &r.font_list {
+                width_font.entry(k).or_insert(f);
             }
             // PDF Form XObjects cannot carry /Annots or page-bound destinations,
             // but emit any pre-allocated annotation objects so \pdflastannot
@@ -1600,16 +1847,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                     }
                 }
             }
-            form_streams.push((*n, *width, *height + *depth, c, r.xobjects));
+            form_streams.push((*n, *width, *height + *depth, c, r.xobjects, r.font_list));
         }
     }
-    // Fonts
-    let font_map = font_map(finder);
-    let map: HashMap<String, MapEntry> = fonts.iter().filter_map(|f| {
-        let name = String::from_utf8_lossy(&f.name).into_owned();
-        let e = font_map.get(&name)?;
-        Some((name, e))
-    }).collect();
     // Encoding vectors from the map's .enc files.
     let mut encodings: HashMap<String, Option<(String, Vec<Option<Vec<u8>>>)>> = HashMap::new();
     for e in map.values() {
@@ -1635,22 +1875,23 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     let mut builtin_names: HashMap<String, Option<Vec<Option<Vec<u8>>>>> = HashMap::new();
     let gen_tounicode = doc.gen_tounicode && !st.glyph_to_unicode.is_empty();
     if doc.gen_tounicode && st.glyph_to_unicode.is_empty() {
-        warnings.push("pdfTeX warning: pdflatex: no GlyphToUnicode entry has been inserted yet!".to_string());
+        warnings.push(format!("pdfTeX warning: {}: no GlyphToUnicode entry has been inserted yet!", doc.invocation_name));
     }
-    let mut font_res = String::from("/Font << ");
     for (f, font) in fonts.iter().enumerate() {
         if used[f].is_empty() {
             continue;
         }
         let name = String::from_utf8_lossy(&font.name).to_string();
-        let _ = write!(font_res, "/F{f} {} 0 R ", font_ids[f]);
         let entry = map.get(&name);
         let mut ps = entry.map(|e| e.ps_name.clone()).unwrap_or_else(|| name.to_uppercase());
         let (bc, ec) = used_range(font, &used[f]);
+        // writefont.c's `create_charwidth_array`: tenths of a thousandth of the size.
+        let wf = &fonts[width_font.get(&f).copied().unwrap_or(f)];
+        let fs = divide_scaled_out(wf.size, ONE_HUNDRED_BP, 6).1;
         let mut widths = String::new();
         for c in bc..=ec {
-            let wd = if font.char_exists(c) { font.char_width(c) as f64 / font.size.max(1) as f64 * 1000.0 } else { 0.0 };
-            num(&mut widths, wd);
+            let wd = if wf.char_exists(c) { divide_scaled_out(wf.char_width(c), fs, 4).0 } else { 0 };
+            print_real(&mut widths, wd as i64, 1);
             widths.push(' ');
         }
         let mut desc_ref = String::new();
@@ -1765,7 +2006,18 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             w.obj(font_ids[f], "null");
         }
     }
-    font_res.push_str(">>");
+    // A page's or form's fonts, in the order it first used them.
+    let font_res = |list: &[(usize, usize)]| -> String {
+        if list.is_empty() {
+            return String::new();
+        }
+        let mut s = String::from("/Font << ");
+        for &(k, _) in list {
+            let _ = write!(s, "/F{k} {} 0 R ", font_ids[k]);
+        }
+        s.push_str(">> ");
+        s
+    };
     let xobj_res = |list: &[i32]| -> String {
         if list.is_empty() {
             return String::new();
@@ -1780,7 +2032,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         s
     };
     // Forms
-    for (n, wd, ht, c, xo) in form_streams {
+    for (n, wd, ht, c, xo, fl) in form_streams {
         let Some(crate::pdfext::PdfObj::XForm { attr, resources, .. }) = st.objs.get(&n) else { continue };
         let mut d = String::from("/Type /XObject /Subtype /Form ");
         if let Some(a) = attr {
@@ -1796,7 +2048,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             d.push_str(&String::from_utf8_lossy(r));
             d.push(' ');
         }
-        d.push_str(&font_res);
+        d.push_str(&font_res(&fl));
         d.push_str(&xobj_res(&xo));
         d.push_str(" /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >>");
         w.stream(n as usize, &d, c.as_bytes(), compress);
@@ -1934,7 +2186,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         w.obj(names_obj, &d);
     }
     let kids: Vec<String> = page_ids.iter().map(|(p, ..)| format!("{p} 0 R")).collect();
-    for (pg, (pid, cid, pw, ph, annots, xo)) in pages.iter().zip(&page_ids) {
+    for (pg, (pid, cid, pw, ph, annots, xo, fl)) in pages.iter().zip(&page_ids) {
         let mut d = format!("<< /Type /Page /Contents {cid} 0 R /Resources << ");
         let (attr, res) = match &pg.pdf {
             Some(p) => (&p.page_attr[..], &p.page_resources[..]),
@@ -1944,7 +2196,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             d.push_str(&String::from_utf8_lossy(res));
             d.push(' ');
         }
-        d.push_str(&font_res);
+        d.push_str(&font_res(fl));
         d.push_str(&xobj_res(xo));
         d.push_str(" /ProcSet [/PDF /Text /ImageB /ImageC /ImageI] >> ");
         if !has(attr, "/MediaBox") {
@@ -2250,16 +2502,18 @@ fn glue_step(b: GlueSet, g: &Glue, cur_glue: &mut f64, cur_g: &mut Scaled) -> Sc
 /// of a font.
 pub enum Visit<'a> {
     Whatsit(&'a mut Whatsit, Scaled, Scaled),
-    Font(u16),
+    /// A character, whose width the visitor returns.
+    Char(u16, u16),
 }
 
 /// Visits the whatsits of a box being shipped, in the order `hlist_out` and
 /// `vlist_out` meet them, with the position (h, v) where each is output, in
 /// sp, for the box placed with its reference point at (h0, v0) (`v0` is the
 /// baseline of an hbox and the top of a vbox plus its height, as in TeX).
-/// Leader boxes are visited once. Characters are reported by their font, so
-/// that what pdfTeX prints when a font is first used comes in order.
-pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(Visit)) {
+/// Leader boxes are visited once. Characters are reported too, so that what
+/// pdfTeX prints when a font is first used comes in order; the visitor
+/// returns their widths (and 0 for whatsits).
+pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(Visit) -> Scaled) {
     match n {
         Node::HList(b) => walk_h(b, h0, v0, f),
         Node::VList(b) => walk_v(b, h0, v0, f),
@@ -2267,7 +2521,7 @@ pub fn walk_whatsits(n: &mut Node, h0: Scaled, v0: Scaled, f: &mut dyn FnMut(Vis
     }
 }
 
-fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(Visit)) {
+fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnMut(Visit) -> Scaled) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     for p in b.list.iter_mut() {
@@ -2286,7 +2540,7 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
                 }
                 cur_h += bx.width;
             }
-            Node::Char { font, .. } | Node::Lig { font, .. } => f(Visit::Font(*font)),
+            Node::Char { font, ch } | Node::Lig { font, ch, .. } => cur_h += f(Visit::Char(*font, *ch)),
             Node::Rule { width, .. } => cur_h += *width,
             Node::Whatsit(w) => {
                 f(Visit::Whatsit(w, cur_h, base_line));
@@ -2307,7 +2561,7 @@ fn walk_h(b: &mut BoxNode, mut cur_h: Scaled, base_line: Scaled, f: &mut dyn FnM
     }
 }
 
-fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(Visit)) {
+fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(Visit) -> Scaled) {
     let (mut cur_g, mut cur_glue) = (0 as Scaled, 0.0f64);
     let gs = GlueSet { sign: b.glue_sign, order: b.glue_order, set: b.glue_set };
     let left_edge = cur_h;

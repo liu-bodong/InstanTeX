@@ -1,0 +1,33 @@
+% Page description in PDF mode: text positioning, rules, literals, forms.
+\pdfoutput=1 \pdfcompresslevel=0
+\font\big=cmr10 at 12pt \font\small=cmr10 at 7pt \font\bf=cmbx10
+\hsize=4in \parindent=1em
+\tenrm
+Some text with kerning: AVAV, To, Ta, office; {\big Bigger} and {\small smaller}
+{\bf bold} \raise2pt\hbox{up} \lower1pt\hbox{down}. A second line of text to
+see the line advance, and $x^2+y_1$ for math.
+
+\hrule height 0.2pt \vskip2pt \hrule height 3pt \vskip 2pt
+\hbox{\vrule width 0.3pt height 10pt \hskip 2pt \vrule width 3pt height 10pt depth 2pt}
+\hbox to 2in{a\leaders\hrule\hfil b}
+\hbox to 2in{a\leaders\hbox to 7pt{\hss.\hss}\hfil b}
+\hbox to 2in{a\cleaders\hbox to 7pt{\hss.\hss}\hfil b}
+\hbox to 2in{a\xleaders\hbox to 7pt{\hss.\hss}\hfil b}
+
+\pdfliteral{0 g}\pdfliteral direct{1 0 0 RG}\pdfliteral page{0 G}Text after literals.
+\hbox{\pdfsave\pdfsetmatrix{0.9 0 0 1.1}Matrix\pdfrestore\ back}
+
+\setbox0\hbox{in a form \vrule width 1pt height 4pt}
+\pdfxform0 \hbox{\pdfrefxform\pdflastxform\ and again \pdfrefxform\pdflastxform}
+
+\hbox{Text, then a position: \pdfsavepos\write-1{pos \the\pdflastxpos, \the\pdflastypos}}
+
+\pdfdecimaldigits=2
+\pdfadjustspacing=2 \pdffontexpand\tenrm 30 20 5 autoexpand
+Expansion stretches and shrinks the glyphs of a font a little, so a paragraph
+set with it shows text matrices with a horizontal scale. This paragraph is long
+enough to need several lines, which helps.
+\par
+\mag=1200
+\shipout\hbox{magnified \vrule width 2pt height 2pt}
+\end
