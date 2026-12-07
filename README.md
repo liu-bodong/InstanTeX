@@ -51,13 +51,17 @@ Not done yet:
 | `pageerr` | page builder, `\vsplit` and output routine errors |
 | `restores` | `\tracingrestores` for every kind of equivalent |
 
-The `etex-*` tests compare against `pdftex -ini -etex` (with `ETEX=1`, as `tests/golden/run.sh` does): `etex-expr`, `etex-groups`, `etex-ifs`, `etex-scan` (`\scantokens`, `\everyeof`, penalty arrays, font codes), `etex-prim` (`\pdfprimitive`), `etex-middle`, `etex-discards`, `etex-fonts` (`\letterspacefont`, `\pdfcopyfont`), `etex-assigns` (`\tracingassigns`) and `etex-lastlinefit`. Every other test also runs in extended mode and must match there too.
+The `etex-*` tests compare against `pdftex -ini -etex` (with `ETEX=1`, as `tests/golden/run.sh` does): `etex-expr`, `etex-groups`, `etex-ifs`, `etex-scan` (`\scantokens`, `\everyeof`, penalty arrays, font codes), `etex-prim` (`\pdfprimitive`), `etex-middle`, `etex-discards`, `etex-fonts` (`\letterspacefont`, `\pdfcopyfont`), `etex-assigns` (`\tracingassigns`), `etex-lastlinefit` and `etex-pdfrefs` (`\pdffontobjnum`, `\pdfpageref`, `\pdfxformname`, article threads, links and destinations). Every other test also runs in extended mode and must match there too.
 
 ```sh
 cargo build --release
+cargo test --release    # unit tests: file parsers (TFM, PNG, JPEG, PK, Type 1 subsetting, PDF), arithmetic, scanning
 tests/golden/run.sh
 tests/latex/format.sh   # LaTeX's format build, compared with pdftex's log up to \dump
+tests/latex/doc.sh      # LaTeX documents, compared with pdflatex's log and PDF
 ```
+
+CI runs all of these, and `cargo clippy --all-targets -- -D warnings`, on every pull request (`.github/workflows/ci.yml`).
 
 ## Speed
 

@@ -239,7 +239,7 @@ pub fn run(vf: &Vf, c: u16, z: Scaled, h: Scaled, v: Scaled, width: &dyn Fn(usiz
                 zz = sc(r.i(op as usize - 166).unwrap_or(0));
                 v += zz;
             }
-            171..=234 | 235..=238 => {
+            171..=238 => {
                 let k = if op <= 234 { op - 171 } else { r.u(op as usize - 234).unwrap_or(0) };
                 if let Some(&(_, id)) = vf.fonts.iter().find(|(n, _)| *n == k) {
                     font = id;

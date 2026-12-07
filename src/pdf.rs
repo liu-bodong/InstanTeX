@@ -1567,7 +1567,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 let mut d = String::from("<< /Type /Encoding /Differences [");
                 let mut prev: Option<u8> = None;
                 for c in used[f].iter() {
-                    if prev.map_or(true, |p| p as u16 + 1 != c as u16) {
+                    if prev.is_none_or(|p| p as u16 + 1 != c as u16) {
                         let _ = write!(d, " {c}");
                     }
                     let n = glyphs[c as usize].as_deref().unwrap_or(b".notdef");

@@ -245,7 +245,7 @@ pub fn pdf_str(s: &[u8]) -> Vec<u8> {
     if s[i] == b'(' && s[j] == b')' {
         return s.to_vec();
     }
-    if s[i] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
+    if s[i] == b'<' && s[j] == b'>' && s.len().is_multiple_of(2) && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
         return s.to_vec();
     }
     let mut o = Vec::with_capacity(s.len() + 2);

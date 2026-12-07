@@ -439,11 +439,10 @@ impl Engine {
                     if *subtype == MU_GLUE {
                         *g = self.math_glue(g, m.mu);
                         *subtype = NORMAL;
-                    } else if m.size != TEXT_SIZE && *subtype == COND_MATH_GLUE {
-                        if matches!(list.get(q + 1), Some(Node::Glue { .. } | Node::Kern { .. })) {
+                    } else if m.size != TEXT_SIZE && *subtype == COND_MATH_GLUE
+                        && matches!(list.get(q + 1), Some(Node::Glue { .. } | Node::Kern { .. })) {
                             list.remove(q + 1);
                         }
-                    }
                     q += 1;
                     continue;
                 }

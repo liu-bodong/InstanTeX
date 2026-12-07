@@ -168,7 +168,7 @@ impl Engine {
                         legal = false;
                     }
                     Node::Glue { .. } => {
-                        let pb = prev_p.map_or(false, |q| list[q].precedes_break());
+                        let pb = prev_p.is_some_and(|q| list[q].precedes_break());
                         if pb {
                             pi = 0;
                         } else {
@@ -457,7 +457,7 @@ impl Engine {
                 Node::Glue { .. } => {
                     if contents < BOX_THERE {
                         Act::Done1
-                    } else if self.page.list.last().map_or(false, |t| t.precedes_break()) {
+                    } else if self.page.list.last().is_some_and(|t| t.precedes_break()) {
                         Act::Break(0)
                     } else {
                         Act::UpdateHeights

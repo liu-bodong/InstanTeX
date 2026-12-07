@@ -62,7 +62,7 @@ pub fn serialize<T: Raw, S: Serializer>(v: &[T], s: S) -> Result<S::Ok, S::Error
 }
 
 pub fn decode<T: Raw>(b: &[u8]) -> Option<Vec<T>> {
-    if b.len() % T::SIZE != 0 {
+    if !b.len().is_multiple_of(T::SIZE) {
         return None;
     }
     Some(b.chunks_exact(T::SIZE).map(T::get).collect())

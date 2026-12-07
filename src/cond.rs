@@ -151,7 +151,7 @@ impl Engine {
                 self.get_next();
                 let p = self.cur_cmd;
                 let q = self.cur_chr;
-                let qm = if p >= CALL && p <= LONG_OUTER_CALL { self.cur_mac() } else { None };
+                let qm = if (CALL..=LONG_OUTER_CALL).contains(&p) { self.cur_mac() } else { None };
                 self.get_next();
                 b = if self.cur_cmd != p {
                     false

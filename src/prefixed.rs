@@ -83,7 +83,7 @@ impl Engine {
         if protected {
             a -= 8;
         }
-        if self.cur_cmd != DEF && (a % 4 != 0 || protected) {
+        if self.cur_cmd != DEF && (!a.is_multiple_of(4) || protected) {
             self.print_err("You can't use `");
             self.help(&[r#"I'll pretend you didn't say \long or \outer here."#]);
             self.print_esc("long");

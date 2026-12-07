@@ -1276,10 +1276,7 @@ impl Engine {
                 let file = self.scan_keyword("file");
                 let s = self.scan_pdf_ext_string();
                 let data = if file {
-                    match self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok()) {
-                        Some(d) => Some(d),
-                        None => None,
-                    }
+                    self.find_file_bytes(&s).and_then(|p| std::fs::read(p).ok())
                 } else {
                     Some(s)
                 };

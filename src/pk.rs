@@ -126,7 +126,7 @@ fn decode(raster: &[u8], dyn_f: u8, turn_on: bool, w: usize, h: usize) -> Option
     let mut nyb = 0usize; // index of the next nybble
     let get_nyb = |nyb: &mut usize| -> Option<u32> {
         let b = *raster.get(*nyb / 2)?;
-        let v = if *nyb % 2 == 0 { b >> 4 } else { b & 15 };
+        let v = if (*nyb).is_multiple_of(2) { b >> 4 } else { b & 15 };
         *nyb += 1;
         Some(v as u32)
     };
@@ -238,3 +238,45 @@ fn make_pk(name: &str, dpi: i32, base: i32, mode: &str) -> Option<PathBuf> {
     let made = PathBuf::from(String::from_utf8_lossy(&out.stdout).lines().last()?.trim());
     made.is_file().then_some(made)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    /// A PK file with the given character packets.
+    fn pk(packets: &[&[u8]]) -> Vec<u8> {
+        let mut d = vec![247, 89, 0];
+        d.extend_from_slice(&[0; 16]); // design size, checksum, hppp, vppp
+        for p in packets {
+            d.extend_from_slice(p);
+        }
+        d.push(245);
+        d
+    }
+
+    #[test]
+    fn reads_bitmap_and_run_length_glyphs() {
+        // 'A': a 3x2 plain bitmap (dyn_f 14), rows 101 and 010.
+        let bitmap: &[u8] = &[0xE0, 9, 65, 0, 0, 0, 0, 3, 2, 0, 1, 0b1010_1000];
+        // 'B': 2x2, all black as one run of 4 (dyn_f 4, starting black).
+        let runs: &[u8] = &[0x48, 9, 66, 0, 0, 0, 0, 2, 2, 0, 0, 0x40];
+        // A special (xxx1) and a no-op between them are skipped.
+        let glyphs = parse(&pk(&[bitmap, &[240, 2, b'h', b'i', 246], runs])).unwrap();
+        let a = glyphs[65].as_ref().unwrap();
+        assert_eq!((a.w, a.h, a.hoff, a.voff), (3, 2, 0, 1));
+        assert_eq!(a.bits, [0b1010_0000, 0b0100_0000]);
+        let b = glyphs[66].as_ref().unwrap();
+        assert_eq!(b.bits, [0b1100_0000, 0b1100_0000]);
+        assert!(glyphs[67].is_none());
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        assert!(parse(b"not pk").is_none());
+        // A packet that runs past the end of the file.
+        assert!(parse(&pk(&[&[0xE0, 200, 65, 0, 0, 0, 0, 3, 2, 0, 1]])).is_none());
+        // A postamble opcode in the wrong place.
+        assert!(parse(&pk(&[&[248]])).is_none());
+    }
+}
+

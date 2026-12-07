@@ -286,7 +286,7 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, enco
     let glyphs = entries(&dec, begin, false)?;
     let first = glyphs.first()?.whole.0;
     let last = glyphs.last()?.whole.1;
-    if subrs.first().map_or(false, |s| s.whole.0 > first) {
+    if subrs.first().is_some_and(|s| s.whole.0 > first) {
         return None; // Subrs after CharStrings: not the usual layout
     }
     // The glyph names to keep, and the subroutines they need.
@@ -343,7 +343,7 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, enco
     let ret = encrypt(&ret, CHARSTRING_R);
     for e in &subrs {
         let n = subr_no(e);
-        if n.map_or(true, |n| needed.contains(&n)) {
+        if n.is_none_or(|n| needed.contains(&n)) {
             out.extend_from_slice(&dec[e.whole.0..e.whole.1]);
         } else {
             // keep the entry's own RD/NP spelling
@@ -449,5 +449,113 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(&valid[parsed[0].key.0..parsed[0].key.1], b"a");
         assert_eq!(&valid[parsed[0].cs.0..parsed[0].cs.1], b"abc");
+    }
+
+    /// A charstring: `lenIV` zero bytes and the given plain bytes, encrypted.
+    fn charstring(plain: &[u8]) -> Vec<u8> {
+        let mut d = vec![0u8; 4];
+        d.extend_from_slice(plain);
+        encrypt(&d, CHARSTRING_R)
+    }
+
+    /// A tiny Type 1 font with glyphs A (which calls subroutine 4), B, and
+    /// Aacute (a `seac` of A and acute), and subroutines 0 to 5.
+    fn font() -> (Vec<u8>, usize, usize) {
+        let hsbw_end = [139, 248, 136, 13, 14]; // 0 500 hsbw endchar
+        let mut p: Vec<u8> = b"dup /Private 8 dict dup begin\n/lenIV 4 def\n/Subrs 6 array\n".to_vec();
+        for n in 0..6 {
+            let cs = charstring(&[139 + n, 11]); // n return
+            p.extend_from_slice(format!("dup {n} {} RD ", cs.len()).as_bytes());
+            p.extend_from_slice(&cs);
+            p.extend_from_slice(b" NP\n");
+        }
+        p.extend_from_slice(b"ND\n2 index /CharStrings 5 dict dup begin\n");
+        let glyphs: [(&str, Vec<u8>); 5] = [
+            (".notdef", hsbw_end.to_vec()),
+            ("A", vec![139, 248, 136, 13, 143, 10, 14]), // ... 4 callsubr endchar
+            ("B", hsbw_end.to_vec()),
+            ("acute", hsbw_end.to_vec()),
+            // 0 0 0 65 194 seac (acute is code 194 in StandardEncoding)
+            ("Aacute", vec![139, 139, 139, 204, 248, 86, 12, 6]),
+        ];
+        for (name, plain) in glyphs {
+            let cs = charstring(&plain);
+            p.extend_from_slice(format!("/{name} {} RD ", cs.len()).as_bytes());
+            p.extend_from_slice(&cs);
+            p.extend_from_slice(b" ND\n");
+        }
+        p.extend_from_slice(b"end\nend\nreadonly put\nnoaccess put\ndup /FontName get exch definefont pop\nmark currentfile closefile\n");
+        let mut plain = vec![0u8; 4];
+        plain.extend_from_slice(&p);
+        let bin = encrypt(&plain, EEXEC_R);
+        let clear = b"%!PS-AdobeFont-1.0: Test\n/FontName /Test def\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 65 /A put\ndup 66 /B put\ndup 201 /Aacute put\nreadonly def\ncurrentfile eexec\n";
+        let mut all = clear.to_vec();
+        all.extend_from_slice(&bin);
+        all.extend_from_slice(&[b'0'; 64]);
+        all.extend_from_slice(b"cleartomark\n");
+        (all, clear.len(), bin.len())
+    }
+
+    /// The glyph names and subroutine bodies in a subset font's private part.
+    fn contents(data: &[u8], l1: usize, l2: usize) -> (Vec<String>, String) {
+        let dec = decrypt(&data[l1..l1 + l2], EEXEC_R);
+        let k = find(&dec, b"/CharStrings").unwrap();
+        let mut p = k + 12;
+        parse_count(&dec, &mut p).unwrap();
+        let begin = find(&dec[p..], b"begin").unwrap() + p + 5;
+        let names = entries(&dec, begin, false).unwrap().iter().map(|g| String::from_utf8_lossy(&dec[g.key.0..g.key.1]).into_owned()).collect();
+        let clear = String::from_utf8_lossy(&data[..l1]).into_owned();
+        (names, clear)
+    }
+
+    #[test]
+    fn subset_keeps_used_glyphs_and_their_parts() {
+        let (data, l1, l2) = font();
+        let mut used = CharSet::default();
+        used.insert(65);
+        let (out, n1, n2, n3) = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
+        assert_eq!(n1 + n2 + n3, out.len());
+        let (names, clear) = contents(&out, n1, n2);
+        assert_eq!(names, [".notdef", "A"]);
+        assert!(clear.contains("/FontName /ABCDEF+Test"));
+        assert!(clear.contains("dup 65 /A put") && !clear.contains("/B put"));
+        // Subroutines 0 to 3 (the hint machinery) and 4, which A calls, stay;
+        // 5, which nothing calls, becomes a bare return.
+        let dec = decrypt(&out[n1..n1 + n2], EEXEC_R);
+        let subrs = entries(&dec, find(&dec, b"array").unwrap() + 5, true).unwrap();
+        assert_eq!(subrs.len(), 6);
+        for (n, e) in subrs.iter().enumerate() {
+            let want = if n == 5 { charstring(&[11]) } else { charstring(&[139 + n as u8, 11]) };
+            assert_eq!(dec[e.cs.0..e.cs.1], want[..], "subroutine {n}");
+        }
+
+        // An accented glyph brings the glyphs its `seac` combines.
+        let mut used = CharSet::default();
+        used.insert(201);
+        let (out, n1, n2, _) = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
+        assert_eq!(contents(&out, n1, n2).0, [".notdef", "A", "acute", "Aacute"]);
+
+        // A font map's encoding replaces the built-in one.
+        let mut enc: Vec<Option<Vec<u8>>> = vec![None; 256];
+        enc[66] = Some(b"A".to_vec());
+        let mut used = CharSet::default();
+        used.insert(66);
+        let (out, n1, n2, _) = subset(&data, l1, l2, &used, "ABCDEF", Some(&enc)).unwrap();
+        assert_eq!(contents(&out, n1, n2).0, [".notdef", "A"]);
+
+        // Something that is not a Type 1 font is left to be embedded whole.
+        assert!(subset(b"not a font", 3, 3, &used, "ABCDEF", None).is_none());
+    }
+
+    #[test]
+    fn subset_tag_is_stable() {
+        let mut used = CharSet::default();
+        used.insert(65);
+        let t = subset_tag("CMR10", &used);
+        assert_eq!(t.len(), 6);
+        assert!(t.bytes().all(|b| b.is_ascii_uppercase()));
+        assert_eq!(t, subset_tag("CMR10", &used));
+        used.insert(66);
+        assert_ne!(t, subset_tag("CMR10", &used));
     }
 }

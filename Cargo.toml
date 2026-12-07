@@ -21,3 +21,17 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 
 [profile.release]
 debug = 1
+
+# `cargo clippy --all-targets -- -D warnings` runs in CI. These lints are off
+# because the engine follows tex.web's procedures and data layout closely, so
+# that it can be checked against them line by line: index loops over TeX's
+# arrays, late initialisation, long parameter lists and wide tuples.
+[lints.clippy]
+needless_range_loop = "allow"
+explicit_counter_loop = "allow"
+needless_late_init = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+if_same_then_else = "allow"
+wrong_self_convention = "allow"
