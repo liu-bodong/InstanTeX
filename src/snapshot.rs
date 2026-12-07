@@ -107,8 +107,9 @@ impl Engine {
         if std::env::var_os("INSTANTEX_DEBUG").is_some() {
             eprintln!("checkpoint at line {} (want {}), state {}", f.line, cp.line, if self.quiet_state() { "ok" } else { "busy" });
         }
+        // The probe log stays: `--serve` records it for its own snapshots,
+        // which depend on the files looked for in the preamble too.
         if f.line != cp.line || f.next != cp.end || f.pseudo.is_some() || f.read.is_some() || !self.quiet_state() {
-            self.finder.probes.borrow_mut().take();
             self.term_record = None;
             return;
         }
@@ -117,7 +118,7 @@ impl Engine {
         let main_path = self.sources.get(f.source as usize).cloned();
         if let Some(data) = self.capture_snapshot() {
             let mut files: Vec<(PathBuf, Option<(u64, u128)>)> = Vec::new();
-            let probes = self.finder.probes.borrow_mut().take().unwrap_or_default();
+            let probes = self.finder.probes.borrow().clone().unwrap_or_default();
             let mut seen = std::collections::HashSet::new();
             if let Some(m) = main_path {
                 seen.insert(m);

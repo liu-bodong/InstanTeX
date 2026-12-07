@@ -900,7 +900,8 @@ fn serve_run(o: &Opts, s: &mut Session, interrupted: &dyn Fn() -> bool) {
         }
         run.e.paused = false;
         let pages = run.e.shipped.len();
-        // A pending preamble snapshot records its own probes; take ours after it.
+        // The probes so far, the preamble's included (a pending preamble
+        // snapshot reads the log first).
         if run.e.checkpoint.is_none() {
             let probes = run.e.finder.probes.borrow_mut().replace(Vec::new()).unwrap_or_default();
             let fresh: Vec<_> = probes.into_iter().filter(|(p, _)| disk.mine(p) && !looked_up.contains_key(p)).collect();
