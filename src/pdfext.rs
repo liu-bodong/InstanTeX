@@ -194,52 +194,21 @@ impl PdfState {
     }
 }
 
-fn is_pdf_literal_str(s: &[u8]) -> bool {
-    if s.len() < 2 || s[0] != b'(' || s[s.len() - 1] != b')' {
-        return false;
-    }
-    let mut depth = 0usize;
-    let mut escaped = false;
-    for &b in &s[1..s.len() - 1] {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match b {
-            b'\\' => escaped = true,
-            b'(' => depth += 1,
-            b')' => {
-                if depth == 0 {
-                    return false;
-                }
-                depth -= 1;
-            }
-            _ => {}
-        }
-    }
-    !escaped && depth == 0
-}
-
 /// pdfTeX's `pdf_print_str`: a PDF string, unless it already is one.
 pub fn pdf_str(s: &[u8]) -> Vec<u8> {
     if s.is_empty() {
         return b"()".to_vec();
     }
-    if is_pdf_literal_str(s) {
+    let (i, j) = (0, s.len() - 1);
+    if s[i] == b'(' && s[j] == b')' {
         return s.to_vec();
     }
-    let j = s.len() - 1;
-    if s[0] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
+    if s[i] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
         return s.to_vec();
     }
     let mut o = Vec::with_capacity(s.len() + 2);
     o.push(b'(');
-    for &b in s {
-        if matches!(b, b'\\' | b'(' | b')') {
-            o.push(b'\\');
-        }
-        o.push(b);
-    }
+    o.extend_from_slice(s);
     o.push(b')');
     o
 }
@@ -1251,16 +1220,12 @@ mod tests {
     use super::pdf_str;
 
     #[test]
-    fn pdf_str_validates_and_escapes() {
-        assert_eq!(pdf_str(b""), b"()");
-        assert_eq!(pdf_str(b"(hello)"), b"(hello)");
-        assert_eq!(pdf_str(b"(a(b)c)"), b"(a(b)c)");
-        assert_eq!(pdf_str(b"(a\\)b)"), b"(a\\)b)");
-        assert_eq!(pdf_str(b"(a\\\\)"), b"(a\\\\)");
-        assert_eq!(pdf_str(b"<FEFF0041>"), b"<FEFF0041>");
-        assert_eq!(pdf_str(b"(foo)(bar)"), b"(\\(foo\\)\\(bar\\))");
-        assert_eq!(pdf_str(b"(trailing\\)"), b"(\\(trailing\\\\\\))");
-        assert_eq!(pdf_str(b"((unbalanced)"), b"(\\(\\(unbalanced\\))");
-        assert_eq!(pdf_str(b"a\\b(c)d"), b"(a\\\\b\\(c\\)d)");
+    fn pdf_str_keeps_escapes_as_pdftex_does() {
+        // hyperref escapes bookmark titles itself, so they must pass through untouched.
+        assert_eq!(pdf_str(br"\376\377\000C\000a\000f\000\351"), br"(\376\377\000C\000a\000f\000\351)".to_vec());
+        assert_eq!(pdf_str(br"a\(b"), br"(a\(b)".to_vec());
+        assert_eq!(pdf_str(b"(hello)"), b"(hello)".to_vec());
+        assert_eq!(pdf_str(b"<FEFF0041>"), b"<FEFF0041>".to_vec());
+        assert_eq!(pdf_str(b""), b"()".to_vec());
     }
 }

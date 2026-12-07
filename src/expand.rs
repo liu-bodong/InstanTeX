@@ -77,8 +77,8 @@ impl Engine {
                         if cmd > MAX_COMMAND {
                             self.cur_cmd = cmd;
                             self.cur_chr = chr;
-                            self.cur_cs = p;
-                            self.cur_tok = Token::Cs(p);
+                            self.cur_cs = 0;
+                            self.cur_tok = Token::Char(cmd, chr);
                             self.expand();
                         } else {
                             let t = self.cur_tok;
@@ -870,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn pdfprimitive_expandable_preserves_cur_cs_for_insert_relax() {
+    fn pdfprimitive_insert_relax_backs_up_relax_like_pdftex() {
         let mut e = Engine::new(FileFinder::default());
         e.echo_terminal = false;
         crate::etex::enter_extended_mode(&mut e);
@@ -882,9 +882,9 @@ mod tests {
         e.expand();
         e.get_next();
         assert_eq!(e.cur_cs, FROZEN_RELAX);
+        // As in pdfTeX, the backed-up token is control sequence 0, which means \relax.
         e.get_next();
-        assert_ne!(e.cur_cs, 0);
-        assert_eq!(e.cur_cmd, FI_OR_ELSE);
-        assert_eq!(e.cur_chr, ELSE_CODE);
+        assert_eq!(e.cur_cs, 0);
+        assert_eq!(e.cur_cmd, RELAX);
     }
 }

@@ -416,6 +416,9 @@ impl Engine {
         }
         assert_eq!(e.cs_names.len() as u32, HASH_BASE);
         e.eq.meaning = vec![Meaning::Undefined; HASH_BASE as usize];
+        // pdfTeX's eqtb[0] is zeroed memory, so control sequence 0 means \relax. It shows up
+        // when \pdfprimitive expands a primitive that calls insert_relax (§379).
+        e.eq.meaning[0] = Meaning::Cmd(RELAX, 0);
         e.eq.meaning_level = vec![0; HASH_BASE as usize];
         e.fonts[0].id_cs = FROZEN_NULL_FONT;
         crate::primitives::init_primitives(&mut e);
