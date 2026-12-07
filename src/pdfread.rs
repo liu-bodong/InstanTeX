@@ -750,23 +750,71 @@ fn unpredict(p: &Dict, data: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 /// Writes an object in PDF syntax, with references renumbered by `map`.
+/// pdftoepdf.cc's `convertNumToPDF`: six decimals at most, rounded up from
+/// half a millionth, without trailing zeros.
+fn pdf_real(n: f64) -> String {
+    const EPS: f64 = 0.5e-6;
+    if n.abs() < EPS {
+        return "0".into();
+    }
+    let mut out = String::new();
+    let mut n = n;
+    if n < 0.0 {
+        out.push('-');
+        n = -n;
+    }
+    n += EPS;
+    let int = n.floor();
+    out.push_str(&format!("{}", int as i64));
+    let frac = ((n - int) * 1e6).floor() as i64;
+    if frac != 0 {
+        let digits = format!("{frac:06}");
+        out.push('.');
+        out.push_str(digits.trim_end_matches('0'));
+    }
+    out
+}
+
+/// Writes an object as pdftoepdf.cc's `copyObject` does.
 pub fn write_obj(o: &Obj, out: &mut Vec<u8>, map: &mut dyn FnMut(u32, u16) -> usize) {
     match o {
         Obj::Null => out.extend_from_slice(b"null"),
         Obj::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-        Obj::Num(n) => out.extend_from_slice(n),
+        Obj::Num(n) => {
+            let t = String::from_utf8_lossy(n);
+            // Integers (that fit an int) as they are, reals rounded.
+            match t.parse::<i32>() {
+                Ok(i) if !t.contains('.') => out.extend_from_slice(i.to_string().as_bytes()),
+                _ => match t.parse::<f64>() {
+                    Ok(x) => out.extend_from_slice(pdf_real(x).as_bytes()),
+                    Err(_) => out.extend_from_slice(n),
+                },
+            }
+        }
         Obj::Name(n) => write_name(n, out),
         Obj::Str(s) => {
-            out.push(b'<');
-            for c in s {
-                out.extend_from_slice(format!("{c:02x}").as_bytes());
+            if s.contains(&0) {
+                out.push(b'<');
+                for c in s {
+                    out.extend_from_slice(format!("{c:02x}").as_bytes());
+                }
+                out.push(b'>');
+            } else {
+                out.push(b'(');
+                for &c in s {
+                    match c {
+                        b'(' | b')' | b'\\' => out.extend_from_slice(&[b'\\', c]),
+                        0..=0x1f | 0x80..=0xff => out.extend_from_slice(format!("\\{c:03o}").as_bytes()),
+                        _ => out.push(c),
+                    }
+                }
+                out.push(b')');
             }
-            out.push(b'>');
         }
         Obj::Array(v) => {
             out.push(b'[');
-            for (i, x) in v.iter().enumerate() {
-                if i > 0 {
+            for x in v {
+                if !matches!(x, Obj::Name(_)) {
                     out.push(b' ');
                 }
                 write_obj(x, out, map);
@@ -781,20 +829,21 @@ pub fn write_obj(o: &Obj, out: &mut Vec<u8>, map: &mut dyn FnMut(u32, u16) -> us
     }
 }
 
+/// pdftoepdf.cc's `copyName`.
 pub fn write_name(n: &[u8], out: &mut Vec<u8>) {
     out.push(b'/');
     for &c in n {
-        if c <= b' ' || c >= 127 || is_delim(c) || c == b'#' {
-            out.extend_from_slice(format!("#{c:02X}").as_bytes());
-        } else {
+        if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b'+') {
             out.push(c);
+        } else {
+            out.extend_from_slice(format!("#{c:02X}").as_bytes());
         }
     }
 }
 
-/// Writes a dictionary without the keys in `skip`.
+/// Writes a dictionary without the keys in `skip`, one entry a line.
 pub fn write_dict(d: &Dict, out: &mut Vec<u8>, map: &mut dyn FnMut(u32, u16) -> usize, skip: &[&str]) {
-    out.extend_from_slice(b"<<");
+    out.extend_from_slice(b"<<\n");
     for (k, v) in d {
         if skip.iter().any(|s| s.as_bytes() == &k[..]) {
             continue;
@@ -802,7 +851,7 @@ pub fn write_dict(d: &Dict, out: &mut Vec<u8>, map: &mut dyn FnMut(u32, u16) -> 
         write_name(k, out);
         out.push(b' ');
         write_obj(v, out, map);
-        out.push(b' ');
+        out.push(b'\n');
     }
     out.extend_from_slice(b">>");
 }
@@ -833,6 +882,12 @@ mod tests {
         let o = parse_obj(&mut lx, 0).unwrap();
         let mut out = Vec::new();
         write_obj(&o, &mut out, &mut |n, _| n as usize + 10);
-        assert_eq!(String::from_utf8(out).unwrap(), "<</A 11 0 R /B [1 2.5 <61286229> <4140>] /C#20d /x >>");
+        // As pdfTeX copies objects: literal strings, a space before what is
+        // not a name in arrays, one dictionary entry a line.
+        assert_eq!(String::from_utf8(out).unwrap(), "<<\n/A 11 0 R\n/B [ 1 2.5 (a\\(b\\)) (A@)]\n/C#20d /x\n>>");
+        let mut out = Vec::new();
+        let mut lx = Lexer { s: b"[/a -0.0000001 3.14159265 -2.50 007 <00ff> (\xe9)]", pos: 0 };
+        write_obj(&parse_obj(&mut lx, 0).unwrap(), &mut out, &mut |n, _| n as usize);
+        assert_eq!(String::from_utf8(out).unwrap(), "[/a 0 3.141593 -2.5 7 <00ff> (\\351)]");
     }
 }
