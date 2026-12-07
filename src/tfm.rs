@@ -246,9 +246,12 @@ impl Font {
     /// Start of the lig/kern program for a character with `LIG_TAG`.
     pub fn lig_kern_start(&self, ci: CharInfo) -> usize {
         let k = ci.remainder as usize;
-        let lk = self.lig_kern[k];
+        let Some(&lk) = self.lig_kern.get(k) else {
+            return NON_ADDRESS;
+        };
         if lk.skip > STOP_FLAG {
-            256 * lk.op as usize + lk.rem as usize
+            let restart = 256 * lk.op as usize + lk.rem as usize;
+            if restart < self.lig_kern.len() { restart } else { NON_ADDRESS }
         } else {
             k
         }
@@ -276,7 +279,8 @@ impl Font {
         }
     }
     pub fn kern_value(&self, lk: LigKern) -> Scaled {
-        self.kern[256 * (lk.op as usize - 128) + lk.rem as usize]
+        let idx = 256 * (lk.op.saturating_sub(KERN_FLAG) as usize) + lk.rem as usize;
+        self.kern.get(idx).copied().unwrap_or(0)
     }
 }
 
@@ -347,9 +351,18 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
         if s >= 0 {
             z = s;
         } else {
+            let Some(scale) = s.checked_neg() else {
+                return Err(bad("bad scaled size"));
+            };
             let mut e = false;
-            z = crate::arith::xn_over_d(z, -s, 1000, &mut e).0;
+            z = crate::arith::xn_over_d(z, scale, 1000, &mut e).0;
+            if e {
+                return Err(bad("bad scaled size"));
+            }
         }
+    }
+    if z < 0 || z >= 0o1000000000 {
+        return Err(bad("bad scaled size"));
     }
     let size = z;
 
@@ -357,14 +370,30 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
     let mut info = Vec::with_capacity(nc);
     for k in 0..nc {
         let w = word(ci_base + k);
-        info.push(CharInfo {
+        let ci = CharInfo {
             width_index: w[0],
             height_index: w[1] >> 4,
             depth_index: w[1] & 15,
             italic_index: w[2] >> 2,
             tag: w[2] & 3,
             remainder: w[3],
-        });
+        };
+        if ci.width_index as usize >= nw
+            || ci.height_index as usize >= nh
+            || ci.depth_index as usize >= nd
+            || ci.italic_index as usize >= ni
+        {
+            return Err(bad("bad char_info index"));
+        }
+        match ci.tag {
+            LIG_TAG if ci.remainder as usize >= nl => return Err(bad("bad lig_tag remainder")),
+            LIST_TAG if (ci.remainder as u16) < bc || (ci.remainder as u16) > ec => {
+                return Err(bad("bad list_tag remainder"));
+            }
+            EXT_TAG if ci.remainder as usize >= ne => return Err(bad("bad ext_tag remainder")),
+            _ => {}
+        }
+        info.push(ci);
     }
     // Scaling (§571–§572).
     let mut zz = z;
@@ -374,6 +403,9 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
         alpha += alpha;
     }
     let beta: i32 = 256 / alpha;
+    if beta == 0 {
+        return Err(bad("bad scaled size"));
+    }
     let alpha = alpha * zz;
     let store_scaled = |w: [u8; 4]| -> Result<Scaled, TfmError> {
         let (a, b, c, d) = (w[0] as i32, w[1] as i32, w[2] as i32, w[3] as i32);
@@ -415,6 +447,10 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
             }
             if w[0] == 255 && k == 0 {
                 bchar = w[1] as u16;
+            }
+        } else if w[2] >= KERN_FLAG {
+            if 256 * (w[2] as usize - 128) + w[3] as usize >= nk {
+                return Err(bad("bad kern index"));
             }
         }
         if k == nl - 1 && w[0] == 255 {
@@ -488,14 +524,95 @@ const UNITY_TFM: i32 = 0o4000000 >> 4; // 1.0 as a fix_word >> 4
 
 #[cfg(test)]
 mod tests {
+    use super::{read_tfm, CharInfo, Font, EXT_TAG, KERN_FLAG, LIG_TAG, LIST_TAG, NON_ADDRESS, STOP_FLAG};
+
+    fn minimal_tfm() -> Vec<u8> {
+        let mut d = Vec::with_capacity(64);
+        // lf=16, lh=2, bc=65, ec=65, nw=2, nh=1, nd=1, ni=1, nl=1, nk=1, ne=0, np=0
+        for h in [16u16, 2, 65, 65, 2, 1, 1, 1, 1, 1, 0, 0] {
+            d.extend_from_slice(&h.to_be_bytes());
+        }
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 6: checksum
+        d.extend_from_slice(&[0x00, 0xA0, 0x00, 0x00]); // word 7: design size 10pt
+        d.extend_from_slice(&[1, 0, 0, 0]); // word 8: char_info['A']
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 9: width[0]
+        d.extend_from_slice(&[0, 0x80, 0, 0]); // word 10: width[1]
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 11: height[0]
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 12: depth[0]
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 13: italic[0]
+        d.extend_from_slice(&[STOP_FLAG, 65, KERN_FLAG, 0]); // word 14: lig_kern[0]
+        d.extend_from_slice(&[0, 0, 0, 0]); // word 15: kern[0]
+        d
+    }
+
+    #[test]
+    fn rejects_scaled_size_at_or_above_2048pt() {
+        let d = minimal_tfm();
+        assert!(read_tfm(&d, -1000).is_ok());
+        assert!(read_tfm(&d, 0o1000000000).is_err());
+        assert!(read_tfm(&d, -300_000).is_err());
+        assert!(read_tfm(&d, i32::MIN).is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_range_table_indices() {
+        let base = minimal_tfm();
+        // width_index >= nw (2)
+        let mut d = base.clone();
+        d[32] = 2;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // height_index >= nh (1)
+        let mut d = base.clone();
+        d[33] = 1 << 4;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // depth_index >= nd (1)
+        let mut d = base.clone();
+        d[33] = 1;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // italic_index >= ni (1)
+        let mut d = base.clone();
+        d[34] = 1 << 2;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // LIG_TAG remainder >= nl (1)
+        let mut d = base.clone();
+        d[34] = LIG_TAG;
+        d[35] = 1;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // LIST_TAG remainder outside [bc, ec] ([65, 65])
+        let mut d = base.clone();
+        d[34] = LIST_TAG;
+        d[35] = 64;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // EXT_TAG remainder >= ne (0)
+        let mut d = base.clone();
+        d[34] = EXT_TAG;
+        d[35] = 0;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // lig_kern kern index >= nk (1)
+        let mut d = base.clone();
+        d[59] = 1;
+        assert!(read_tfm(&d, -1000).is_err());
+
+        // lig_kern_start guard on empty lig_kern table
+        assert_eq!(Font::null_font().lig_kern_start(CharInfo::default()), NON_ADDRESS);
+    }
+
     #[test]
     fn reads_cmr10_if_available() {
         let p = "/usr/share/texlive/texmf-dist/fonts/tfm/public/cm/cmr10.tfm";
         if let Ok(d) = std::fs::read(p) {
-            let f = super::read_tfm(&d, -1000).unwrap();
+            let f = read_tfm(&d, -1000).unwrap();
             assert_eq!(f.dsize, 10 * 65536);
             assert_eq!(crate::arith::scaled_str(f.char_width(b'A' as u16)), "7.50002");
             assert_eq!(crate::arith::scaled_str(f.param(2)), "3.33333");
         }
     }
 }
+

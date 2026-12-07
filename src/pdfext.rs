@@ -174,8 +174,8 @@ impl PdfState {
         n
     }
 
-    fn outline_list_count(&self, mut p: i32) -> i32 {
-        let mut k = 1;
+    fn outline_list_count(&self, mut p: i32) -> u32 {
+        let mut k = 1u32;
         while let Some(PdfObj::Outline(o)) = self.objs.get(&p) {
             if o.prev == 0 {
                 break;
@@ -194,21 +194,52 @@ impl PdfState {
     }
 }
 
+fn is_pdf_literal_str(s: &[u8]) -> bool {
+    if s.len() < 2 || s[0] != b'(' || s[s.len() - 1] != b')' {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for &b in &s[1..s.len() - 1] {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    !escaped && depth == 0
+}
+
 /// pdfTeX's `pdf_print_str`: a PDF string, unless it already is one.
 pub fn pdf_str(s: &[u8]) -> Vec<u8> {
     if s.is_empty() {
         return b"()".to_vec();
     }
-    let (i, j) = (0, s.len() - 1);
-    if s[i] == b'(' && s[j] == b')' {
+    if is_pdf_literal_str(s) {
         return s.to_vec();
     }
-    if s[i] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
+    let j = s.len() - 1;
+    if s[0] == b'<' && s[j] == b'>' && s.len() % 2 == 0 && s[1..j].iter().all(|c| c.is_ascii_hexdigit()) {
         return s.to_vec();
     }
     let mut o = Vec::with_capacity(s.len() + 2);
     o.push(b'(');
-    o.extend_from_slice(s);
+    for &b in s {
+        if matches!(b, b'\\' | b'(' | b')') {
+            o.push(b'\\');
+        }
+        o.push(b);
+    }
     o.push(b')');
     o
 }
@@ -653,10 +684,11 @@ impl Engine {
                     let k = if self.scan_keyword("useobjnum") {
                         self.scan_int();
                         let k = self.cur_val;
-                        if k <= 0 || k > self.pdf.obj_count {
+                        if k <= 0 || k > self.pdf.obj_count || !matches!(self.pdf.objs.get(&k), Some(PdfObj::Reserved)) {
                             self.pdf_error("ext1", "invalid object number");
                             return;
                         }
+                        self.pdf.objs.remove(&k);
                         k
                     } else {
                         self.pdf.new_objnum()
@@ -924,14 +956,14 @@ impl Engine {
         if count != 0 {
             st.parent_outline = k;
             st.last_outline = 0;
-        } else if st.parent_outline != 0 && st.outline_list_count(k) == st.outline(st.parent_outline).count.abs() {
+        } else if st.parent_outline != 0 && st.outline_list_count(k) == st.outline(st.parent_outline).count.unsigned_abs() {
             let mut j = st.last_outline;
             loop {
                 let p = st.parent_outline;
                 st.outline(p).last = j;
                 j = p;
                 st.parent_outline = st.outline(p).parent;
-                if st.parent_outline == 0 || st.outline_list_count(j) < st.outline(st.parent_outline).count.abs() {
+                if st.parent_outline == 0 || st.outline_list_count(j) < st.outline(st.parent_outline).count.unsigned_abs() {
                     break;
                 }
             }
@@ -1211,5 +1243,24 @@ impl Engine {
         } else {
             crate::pdf::A4_H
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pdf_str;
+
+    #[test]
+    fn pdf_str_validates_and_escapes() {
+        assert_eq!(pdf_str(b""), b"()");
+        assert_eq!(pdf_str(b"(hello)"), b"(hello)");
+        assert_eq!(pdf_str(b"(a(b)c)"), b"(a(b)c)");
+        assert_eq!(pdf_str(b"(a\\)b)"), b"(a\\)b)");
+        assert_eq!(pdf_str(b"(a\\\\)"), b"(a\\\\)");
+        assert_eq!(pdf_str(b"<FEFF0041>"), b"<FEFF0041>");
+        assert_eq!(pdf_str(b"(foo)(bar)"), b"(\\(foo\\)\\(bar\\))");
+        assert_eq!(pdf_str(b"(trailing\\)"), b"(\\(trailing\\\\\\))");
+        assert_eq!(pdf_str(b"((unbalanced)"), b"(\\(\\(unbalanced\\))");
+        assert_eq!(pdf_str(b"a\\b(c)d"), b"(a\\\\b\\(c\\)d)");
     }
 }

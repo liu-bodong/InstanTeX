@@ -112,8 +112,18 @@ fn watch(o: &Opts) -> ! {
         eprintln!("[{}] {} ({what}{reruns}) in {ms:.0} ms", clock(), o.file);
         // Watch what was read, except what the run wrote itself (the .aux file).
         r.inputs.retain(|p| !r.outputs.contains(p));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if let Ok(p) = std::fs::canonicalize(cwd.join(&o.file)).or_else(|_| std::fs::canonicalize(cwd.join(format!("{}.tex", o.file)))) {
+            r.inputs.push(p);
+        } else {
+            r.inputs.push(cwd.join(&o.file));
+            if !o.file.ends_with(".tex") {
+                r.inputs.push(cwd.join(format!("{}.tex", o.file)));
+            }
+        }
         let mut seen: Vec<(PathBuf, Option<(u64, u128)>)> = r.inputs.iter().map(|p| (p.clone(), stamp(p))).collect();
-        seen.dedup();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        seen.dedup_by(|a, b| a.0 == b.0);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(50));
             if seen.iter().any(|(p, st)| stamp(p) != *st) {
