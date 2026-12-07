@@ -317,7 +317,7 @@ impl Engine {
                         lb.active_width[2 + g.stretch_order as usize] += g.stretch;
                         lb.active_width[6] += g.shrink;
                     }
-                    Node::Kern { width, subtype } => {
+                    Node::Kern { width, subtype, .. } => {
                         let w = *width;
                         if *subtype == EXPLICIT {
                             self.kern_break(&mut lb, &list, cur_p, auto_breaking);
@@ -352,7 +352,7 @@ impl Engine {
                         cur_p = s;
                         continue;
                     }
-                    Node::Math { subtype, width } => {
+                    Node::Math { subtype, width, .. } => {
                         let w = *width;
                         auto_breaking = *subtype == AFTER;
                         self.kern_break(&mut lb, &list, cur_p, auto_breaking);
@@ -922,7 +922,7 @@ impl Engine {
                     }
                     Node::Penalty(_) => {}
                     Node::Math { width, .. } => lb.break_width[1] -= *width,
-                    Node::Kern { width, subtype } => {
+                    Node::Kern { width, subtype, .. } => {
                         if *subtype != EXPLICIT {
                             break;
                         }
@@ -971,12 +971,12 @@ impl Engine {
                         disc_break = true;
                     }
                     Node::Math { subtype, .. } => {
-                        line.push(Node::Math { subtype, width: 0 });
+                        line.push(Node::Math { subtype, width: 0, src: 0 });
                         line.push(rskip);
                         pos = b + 1;
                     }
                     Node::Kern { subtype, .. } => {
-                        line.push(Node::Kern { width: 0, subtype });
+                        line.push(Node::Kern { width: 0, subtype, src: 0 });
                         line.push(rskip);
                         pos = b + 1;
                     }

@@ -659,13 +659,13 @@ impl Engine {
             }
         };
         let subtype = if s == MSKIP_CODE { MU_GLUE } else { crate::node::NORMAL };
-        self.tail_append(Node::Glue { glue: g, subtype, leader: None });
+        self.tail_append(Node::Glue { glue: g, subtype, leader: None, src: 0 });
     }
 
     fn append_kern(&mut self) {
         let s = self.cur_chr as u8;
         self.scan_dimen(s == MU_GLUE, false, false);
-        self.tail_append(Node::Kern { width: self.cur_val, subtype: s });
+        self.tail_append(Node::Kern { width: self.cur_val, subtype: s, src: 0 });
     }
 
     pub fn off_save(&mut self) {
@@ -1195,7 +1195,7 @@ impl Engine {
             _ => return,
         };
         let w = self.fonts[f].char_italic(c);
-        self.tail_append(Node::Kern { width: w, subtype: EXPLICIT });
+        self.tail_append(Node::Kern { width: w, subtype: EXPLICIT, src: 0 });
     }
 
     fn append_discretionary(&mut self) {
@@ -1318,9 +1318,9 @@ impl Engine {
                 pnode = Node::HList(Box::new(b));
             }
             let delta = ((w - a) as f64 / 2.0 + h as f64 * t - x as f64 * s).round() as Scaled;
-            self.tail_append(Node::Kern { width: delta, subtype: ACC_KERN });
+            self.tail_append(Node::Kern { width: delta, subtype: ACC_KERN, src: 0 });
             self.tail_append(pnode);
-            self.tail_append(Node::Kern { width: -a - delta, subtype: ACC_KERN });
+            self.tail_append(Node::Kern { width: -a - delta, subtype: ACC_KERN, src: 0 });
             self.tail_append(q);
         } else {
             self.tail_append(p);

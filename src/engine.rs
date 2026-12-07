@@ -244,6 +244,8 @@ pub struct Engine {
     pub first_count: usize,
     /// Every source file read, indexed by source id (0 is the terminal).
     pub sources: Vec<std::path::PathBuf>,
+    /// SyncTeX records, when asked for (`--synctex`).
+    pub synctex: Option<crate::synctex::SyncTex>,
     /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
     pub file_cache: HashMap<std::path::PathBuf, Rc<[u8]>>,
 }
@@ -378,6 +380,7 @@ impl Engine {
             trick_count: 0,
             first_count: 0,
             sources: vec![std::path::PathBuf::new()],
+            synctex: None,
             file_cache: HashMap::new(),
         };
         e.cs_names = Vec::with_capacity(4096);
@@ -722,8 +725,30 @@ impl Engine {
         self.cur_list.mode
     }
     #[inline]
-    pub fn tail_append(&mut self, n: Node) {
+    pub fn tail_append(&mut self, mut n: Node) {
+        if self.synctex.is_some() {
+            if let Node::Glue { src, .. } | Node::Kern { src, .. } | Node::Math { src, .. } = &mut n {
+                *src = self.synctex_src();
+            } else if let Node::HList(b) | Node::VList(b) = &mut n {
+                if b.src == 0 {
+                    b.src = self.synctex_src();
+                }
+            }
+        }
         self.cur_list.list.push(n);
+    }
+
+    /// Where the input is now, for SyncTeX: the innermost file and its line.
+    pub fn synctex_src(&self) -> u32 {
+        for l in self.input.iter().rev() {
+            if let InputLevel::File(f) = l {
+                if f.terminal {
+                    return 0;
+                }
+                return crate::synctex::pack(f.source, f.line);
+            }
+        }
+        0
     }
 
     // ------------------------------------------------------------------

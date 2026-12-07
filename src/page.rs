@@ -1038,6 +1038,15 @@ impl Engine {
                 self.print(&name);
                 self.print(">");
             }
+            if let Some(mut st) = self.synctex.take() {
+                if let Node::HList(b) | Node::VList(b) = &mut p {
+                    if b.src == 0 {
+                        b.src = self.synctex_src();
+                    }
+                }
+                st.sheet(self.total_pages as usize + 1, &p, hoff, voff, &self.fonts);
+                self.synctex = Some(st);
+            }
             self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
             self.total_pages += 1;
         }

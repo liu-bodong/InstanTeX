@@ -10,6 +10,7 @@ fn usage() -> ! {
     eprintln!("  --latex runs LaTeX, building the pdflatex format into the cache on first use.");
     eprintln!("  --watch typesets again whenever an input file changes (and reruns for cross-references).");
     eprintln!("  --no-cache does not use or save preamble snapshots.");
+    eprintln!("  --synctex writes FILE.synctex.gz for the synctex tool and PDF viewers (also -synctex=1).");
     eprintln!("  --file-line-error starts error messages with file:line: instead of !, as TeX Live's -file-line-error does.");
     std::process::exit(2);
 }
@@ -26,6 +27,7 @@ struct Opts {
     use_cache: bool,
     watch: bool,
     file_line_error: bool,
+    synctex: bool,
 }
 
 /// What a run leaves behind for `--watch`.
@@ -47,7 +49,7 @@ struct Pristine {
 }
 
 fn main() {
-    let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false, file_line_error: false };
+    let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false, file_line_error: false, synctex: false };
     let mut file: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -62,6 +64,8 @@ fn main() {
             "--watch" | "-w" => o.watch = true,
             "--quiet" | "-q" => o.quiet = true,
             "--file-line-error" | "-file-line-error" => o.file_line_error = true,
+            "--synctex" | "--synctex=1" | "-synctex=1" => o.synctex = true,
+            "--synctex=0" | "-synctex=0" => o.synctex = false,
             "-h" | "--help" => usage(),
             _ if file.is_none() => file = Some(a),
             _ => usage(),
@@ -248,6 +252,9 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
         eprintln!("start {:?}", t0.elapsed());
     }
     e.file_line_error = o.file_line_error;
+    if o.synctex {
+        e.synctex = Some(Default::default());
+    }
     e.main_control();
     if timing {
         eprintln!("typeset {:?}", t0.elapsed());
@@ -309,6 +316,25 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
             eprintln!("cannot write {}: {err}", out.display());
         }
     }
+    let synctex_path = cwd.join(format!("{stem}.synctex.gz"));
+    if let Some(st) = e.synctex.take() {
+        if pages > 0 {
+            // Files are named as pdfTeX names them: absolute, with `./` after the
+            // working directory for the files in it.
+            let inputs: Vec<String> = e
+                .sources
+                .iter()
+                .skip(1)
+                .map(|p| match p.strip_prefix(&cwd) {
+                    Ok(rel) => format!("{}/./{}", cwd.display(), rel.display()),
+                    Err(_) => p.display().to_string(),
+                })
+                .collect();
+            if let Err(err) = std::fs::write(&synctex_path, st.finish(&inputs)) {
+                eprintln!("cannot write {}: {err}", synctex_path.display());
+            }
+        }
+    }
     if pages == 0 {
         e.print_nl("No pages of output.");
     } else {
@@ -333,6 +359,7 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
     let mut outputs: Vec<PathBuf> = e.output_files.iter().map(|(n, _)| cwd.join(String::from_utf8_lossy(n).as_ref())).collect();
     outputs.push(log);
     outputs.push(cwd.join(format!("{stem}.pdf")));
+    outputs.push(synctex_path);
     let mut inputs: Vec<PathBuf> = e.sources.iter().skip(1).cloned().collect();
     if let Ok(p) = std::fs::canonicalize(cwd.join(file)).or_else(|_| std::fs::canonicalize(cwd.join(format!("{file}.tex")))) {
         inputs.push(p);

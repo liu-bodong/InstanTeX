@@ -323,7 +323,7 @@ impl Engine {
                     self.print_char(b')');
                 }
             },
-            Node::Glue { glue: g, subtype, leader } => {
+            Node::Glue { glue: g, subtype, leader, .. } => {
                 if *subtype >= A_LEADERS {
                     self.print_esc("");
                     if *subtype == C_LEADERS {
@@ -359,7 +359,7 @@ impl Engine {
                     }
                 }
             }
-            Node::Kern { width, subtype } => {
+            Node::Kern { width, subtype, .. } => {
                 if *subtype != MU_GLUE {
                     self.print_esc("kern");
                     if *subtype != NORMAL {
@@ -375,7 +375,7 @@ impl Engine {
                     self.print("mu");
                 }
             }
-            Node::Math { subtype, width } => {
+            Node::Math { subtype, width, .. } => {
                 self.print_esc("math");
                 self.print(if *subtype == BEFORE { "on" } else { "off" });
                 if *width != 0 {

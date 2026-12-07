@@ -447,7 +447,7 @@ impl Engine {
                     q += 1;
                     continue;
                 }
-                Node::Kern { width, subtype } => {
+                Node::Kern { width, subtype, .. } => {
                     if *subtype == MU_GLUE {
                         let mut e = false;
                         let (mut n, mut f) = x_over_n(m.mu, 0o200000, &mut e);
@@ -647,7 +647,7 @@ impl Engine {
                 };
                 if x != 0 {
                     let y = self.math_glue(&self.eq.glue[x].clone(), m.mu);
-                    out.push(Node::Glue { glue: y, subtype: x as u8 + 1, leader: None });
+                    out.push(Node::Glue { glue: y, subtype: x as u8 + 1, leader: None, src: 0 });
                 }
             }
             // §767
@@ -1635,11 +1635,11 @@ impl Engine {
         if m < 0 {
             // §1196: finish math in text
             let ms = self.eq.dimen[dimen::MATH_SURROUND];
-            self.tail_append(Node::Math { subtype: BEFORE, width: ms });
+            self.tail_append(Node::Math { subtype: BEFORE, width: ms, src: 0 });
             let penalties = self.mode() > 0;
             let hl = self.mlist_to_hlist(p, TEXT_STYLE, penalties);
             self.cur_list.list.extend(hl);
-            self.tail_append(Node::Math { subtype: AFTER, width: ms });
+            self.tail_append(Node::Math { subtype: AFTER, width: ms, src: 0 });
             self.cur_list.space_factor = 1000;
             self.unsave();
         } else {
@@ -1823,7 +1823,7 @@ pub fn math_command(e: &mut Engine) -> bool {
             }
         }
         MATH_STYLE => e.tail_append(Node::Style(e.cur_chr as u8)),
-        NON_SCRIPT => e.tail_append(Node::Glue { glue: Glue::ZERO, subtype: COND_MATH_GLUE, leader: None }),
+        NON_SCRIPT => e.tail_append(Node::Glue { glue: Glue::ZERO, subtype: COND_MATH_GLUE, leader: None, src: 0 }),
         MATH_CHOICE => e.append_choices(),
         SUB_MARK | SUP_MARK => e.sub_sup(),
         ABOVE => e.math_fraction(),

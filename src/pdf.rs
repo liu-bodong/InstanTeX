@@ -731,7 +731,7 @@ impl<'a> Out<'a> {
                         cur_h += *width;
                     }
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     let mut rule_wd = g.width - cur_g;
                     Self::glue_amount(b, g, &mut cur_glue, &mut cur_g);
                     rule_wd += cur_g;
@@ -841,7 +841,7 @@ impl<'a> Out<'a> {
                         self.whatsit(w, b, left_edge, top_edge + b.height, left_edge, cur_v);
                     }
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     let mut rule_ht = g.width - cur_g;
                     Self::glue_amount(b, g, &mut cur_glue, &mut cur_g);
                     rule_ht += cur_g;

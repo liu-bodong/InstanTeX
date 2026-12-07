@@ -71,7 +71,7 @@ impl Engine {
                     }
                     continue;
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     x += g.width;
                     total_stretch[g.stretch_order as usize] += g.stretch;
                     total_shrink[g.shrink_order as usize] += g.shrink;
@@ -235,7 +235,7 @@ impl Engine {
                         w = *width;
                     }
                 }
-                Node::Glue { glue: g, subtype, leader } => {
+                Node::Glue { glue: g, subtype, leader, .. } => {
                     x += d;
                     d = 0;
                     x += g.width;
