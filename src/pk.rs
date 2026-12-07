@@ -218,7 +218,7 @@ pub fn find_pk(finder: &crate::files::FileFinder, name: &str, dpi: i32, base: i3
     if let Some(c) = &cached {
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
-            let tmp = c.with_extension("tmp");
+            let tmp = c.with_extension(format!("{}.tmp", std::process::id()));
             if std::fs::copy(&made, &tmp).is_ok() {
                 let _ = std::fs::rename(&tmp, c);
                 return Some(c.clone());

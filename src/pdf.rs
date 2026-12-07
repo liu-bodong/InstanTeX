@@ -146,7 +146,7 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = c.with_extension("tmp");
+        let tmp = c.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&tmp, &out).is_ok() {
             let _ = std::fs::rename(&tmp, c);
         }
