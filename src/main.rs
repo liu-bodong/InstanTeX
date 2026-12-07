@@ -486,10 +486,7 @@ fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: O
         start = nl;
         line += 1;
     };
-    let secs = std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    let secs = instantex::engine::tex_clock_secs();
     let mut key = Vec::new();
     for part in [
         instantex::fmt::build_id().into_bytes(),

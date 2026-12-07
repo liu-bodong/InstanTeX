@@ -10,21 +10,24 @@ directory under the root (a project) is copied once per engine, so documents
 run in place with their figures and bibliographies. Both engines get the same
 sequence: a run, bibtex or biber when the run asked for one, then up to two
 more runs while the log asks for a rerun. A document whose pdflatex run makes
-no PDF is left out of the corpus. Results go to WORK/results.json and a
-summary is printed.
+no PDF is left out of the corpus. Both engines see the same fixed clock, so
+documents that draw random numbers (pgf seeds them from \time) compare
+equal. Results go to WORK/results.json and a summary is printed.
 """
 import argparse, concurrent.futures as cf, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.environ.get('INSTANTEX', os.path.join(HERE, '..', '..', 'target', 'release', 'instantex'))
 TIMEOUT = 180
+# \time, \day, ... and the PDF dates (web2c honours SOURCE_DATE_EPOCH for \time only with FORCE_SOURCE_DATE=1).
+ENV = dict(os.environ, SOURCE_DATE_EPOCH='1767225600', FORCE_SOURCE_DATE='1')
 
 def engine_cmd(engine, name):
     if engine == 'ref':
         return ['pdflatex', '-interaction=nonstopmode', '-file-line-error', name]
     return [BIN, '--quiet', '--latex', '--file-line-error', name]
 
-def run(cmd, cwd, env=None):
+def run(cmd, cwd, env=ENV):
     t = time.monotonic()
     try:
         p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
