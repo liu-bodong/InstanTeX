@@ -136,9 +136,9 @@ impl Engine {
                 // Write the snapshot first and the deps last, each atomically,
                 // so a reader never pairs new deps with an old snapshot.
                 let _ = std::fs::remove_file(&cp.deps_path);
-                let tmp = cp.snap_path.with_extension("tmp");
+                let tmp = cp.snap_path.with_extension(format!("{}.tmp", std::process::id()));
                 if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &cp.snap_path).is_ok() {
-                    let tmp = cp.deps_path.with_extension("dtmp");
+                    let tmp = cp.deps_path.with_extension(format!("{}.dtmp", std::process::id()));
                     if std::fs::write(&tmp, &d).is_ok() {
                         let _ = std::fs::rename(&tmp, &cp.deps_path);
                     }

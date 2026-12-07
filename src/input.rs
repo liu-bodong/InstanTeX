@@ -202,7 +202,7 @@ impl Engine {
 
     /// Opens a file as a new input level (TeX's `begin_file_reading` + first line).
     pub fn push_file(&mut self, name: String, data: Rc<[u8]>, source: u32) {
-        let mut f = FileLevel { name, data, next: 0, buf: Vec::new(), loc: 0, state: MID_LINE, line: 1, terminal: false, source, read: None, pseudo: None, traced: false, eof_seen: false };
+        let mut f = FileLevel { name, data, next: 0, buf: Vec::new(), loc: 0, state: NEW_LINE, line: 1, terminal: false, source, read: None, pseudo: None, traced: false, eof_seen: false };
         if !f.input_ln() {
             f.buf.clear();
         }
@@ -773,4 +773,30 @@ pub fn lookup(
     meaning.push(Meaning::Undefined);
     levels.push(0);
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::FileFinder;
+
+    #[test]
+    fn push_file_starts_in_new_line_state() {
+        let mut e = Engine::new(FileFinder::default());
+        e.push_file("test.tex".into(), Rc::from(&b"   abc"[..]), 1);
+        e.get_next();
+        assert_eq!(e.cur_cmd, LETTER);
+        assert_eq!(e.cur_chr, b'a' as u32);
+    }
+
+    #[test]
+    fn push_file_blank_first_line_yields_par() {
+        let mut e = Engine::new(FileFinder::default());
+        e.push_file("blank.tex".into(), Rc::from(&b"\nabc"[..]), 1);
+        e.get_next();
+        assert_eq!(e.cur_cs, e.par_loc());
+        e.get_next();
+        assert_eq!(e.cur_cmd, LETTER);
+        assert_eq!(e.cur_chr, b'a' as u32);
+    }
 }

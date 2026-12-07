@@ -174,8 +174,8 @@ impl PdfState {
         n
     }
 
-    fn outline_list_count(&self, mut p: i32) -> i32 {
-        let mut k = 1;
+    fn outline_list_count(&self, mut p: i32) -> u32 {
+        let mut k = 1u32;
         while let Some(PdfObj::Outline(o)) = self.objs.get(&p) {
             if o.prev == 0 {
                 break;
@@ -653,10 +653,11 @@ impl Engine {
                     let k = if self.scan_keyword("useobjnum") {
                         self.scan_int();
                         let k = self.cur_val;
-                        if k <= 0 || k > self.pdf.obj_count {
+                        if k <= 0 || k > self.pdf.obj_count || !matches!(self.pdf.objs.get(&k), Some(PdfObj::Reserved)) {
                             self.pdf_error("ext1", "invalid object number");
                             return;
                         }
+                        self.pdf.objs.remove(&k);
                         k
                     } else {
                         self.pdf.new_objnum()
@@ -924,14 +925,14 @@ impl Engine {
         if count != 0 {
             st.parent_outline = k;
             st.last_outline = 0;
-        } else if st.parent_outline != 0 && st.outline_list_count(k) == st.outline(st.parent_outline).count.abs() {
+        } else if st.parent_outline != 0 && st.outline_list_count(k) == st.outline(st.parent_outline).count.unsigned_abs() {
             let mut j = st.last_outline;
             loop {
                 let p = st.parent_outline;
                 st.outline(p).last = j;
                 j = p;
                 st.parent_outline = st.outline(p).parent;
-                if st.parent_outline == 0 || st.outline_list_count(j) < st.outline(st.parent_outline).count.abs() {
+                if st.parent_outline == 0 || st.outline_list_count(j) < st.outline(st.parent_outline).count.unsigned_abs() {
                     break;
                 }
             }
@@ -1211,5 +1212,20 @@ impl Engine {
         } else {
             crate::pdf::A4_H
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pdf_str;
+
+    #[test]
+    fn pdf_str_keeps_escapes_as_pdftex_does() {
+        // hyperref escapes bookmark titles itself, so they must pass through untouched.
+        assert_eq!(pdf_str(br"\376\377\000C\000a\000f\000\351"), br"(\376\377\000C\000a\000f\000\351)".to_vec());
+        assert_eq!(pdf_str(br"a\(b"), br"(a\(b)".to_vec());
+        assert_eq!(pdf_str(b"(hello)"), b"(hello)".to_vec());
+        assert_eq!(pdf_str(b"<FEFF0041>"), b"<FEFF0041>".to_vec());
+        assert_eq!(pdf_str(b""), b"()".to_vec());
     }
 }
