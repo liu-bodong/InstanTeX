@@ -397,7 +397,7 @@ impl Engine {
 
     /// pdfTeX's `do_subst_font` for one character: the font to use for `c` of
     /// font `f` when the line is expanded by `ratio` thousandths of the limit.
-    fn subst_font(&mut self, f: usize, c: u16, ratio: i32) -> usize {
+    pub fn subst_font(&mut self, f: usize, c: u16, ratio: i32) -> usize {
         let ef = self.pdf_code(f, EF_CODE, c);
         if ef == 0 {
             return f;
