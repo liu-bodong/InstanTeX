@@ -22,6 +22,7 @@ What works today:
 - format files: `\dump` in `--ini` mode, `--fmt NAME` or a first line `&NAME`, and `--latex`, which builds the pdflatex format into a cache the first time
 - preamble snapshots: the state right after `\begin{document}` is saved, so the next run with the same preamble starts from there (invalidated when the preamble, any file it read, the format or the binary changes)
 - `--watch`: keeps the engine in memory, typesets again when an input changes, and reruns for cross references
+- file access as in TeX Live: `openout_any` (default `p`: no absolute paths outside `TEXMFOUTPUT`, no `..`, no dot files) and `openin_any` (default `a`) limit the files a document may write and read
 
 Not done yet:
 

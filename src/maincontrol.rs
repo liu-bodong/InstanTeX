@@ -1668,6 +1668,15 @@ impl Engine {
                 if !n.contains(&b'.') {
                     n.extend_from_slice(b".tex");
                 }
+                // TeX Live's open_out_name_ok: a refused name ends the job in nonstop mode.
+                if !crate::files::out_name_ok(&String::from_utf8_lossy(&n)) {
+                    self.print_err("I can't write on file `");
+                    self.print_bytes(&n);
+                    self.print("'.");
+                    self.print_nl("Please type another output file name");
+                    self.fatal_error("*** (job aborted, file error in nonstop mode)");
+                    return;
+                }
                 // TeX Live's log_openout
                 let old = self.selector;
                 self.selector = if self.eq.int[int::TRACING_ONLINE] <= 0 { crate::engine::LOG_ONLY } else { crate::engine::TERM_AND_LOG };
