@@ -69,6 +69,38 @@ fn encrypt(data: &[u8], mut r: u16) -> Vec<u8> {
         .collect()
 }
 
+/// The font descriptor values pdfTeX's `t1_scan_keys` reads from a Type 1
+/// font (`data` is the clear part and the encrypted part): Ascender,
+/// CapHeight, Descender, ItalicAngle, StdVW and XHeight, in that order (the
+/// codes of ptexmac.h), each where a line starts with its key (after any
+/// spaces: pdfTeX reads CM fonts' indented /ItalicAngle), truncated to an
+/// integer as C does.
+pub fn font_keys(data: &[u8], l1: usize) -> [Option<i32>; 6] {
+    const KEYS: [&[u8]; 6] = [b"/Ascender", b"/CapHeight", b"/Descender", b"/ItalicAngle", b"/StdVW", b"/XHeight"];
+    let mut out = [None; 6];
+    let clear = &data[..l1.min(data.len())];
+    let private = decrypt(&data[l1.min(data.len())..], EEXEC_R);
+    // Up to the charstrings, which hold no keys.
+    let private = &private[..find(&private, b"/CharStrings").unwrap_or(private.len())];
+    for line in clear.split(|&c| c == b'\n' || c == b'\r').chain(private.split(|&c| c == b'\n' || c == b'\r')) {
+        for (k, key) in KEYS.iter().enumerate() {
+            let line = &line[line.iter().position(|&c| c != b' ').unwrap_or(line.len())..];
+            let Some(rest) = line.strip_prefix(*key) else { continue };
+            // `t1_scan_num` after the key and a separator; StdVW is an array.
+            let rest = rest.get(1..).unwrap_or(&[]);
+            let rest: &[u8] = &rest[rest.iter().position(|&c| c != b' ').unwrap_or(rest.len())..];
+            let rest = rest.strip_prefix(b"[").or_else(|| rest.strip_prefix(b"{")).unwrap_or(rest);
+            // `sscanf("%g")` skips white space.
+            let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(rest.len())..];
+            let n: String = rest.iter().take_while(|c| c.is_ascii_digit() || matches!(c, b'-' | b'+' | b'.' | b'e' | b'E')).map(|&c| c as char).collect();
+            if let Ok(v) = n.parse::<f32>() {
+                out[k] = Some(v as i32);
+            }
+        }
+    }
+    out
+}
+
 /// Glyph names of the built-in encoding, from the font's clear-text part.
 pub fn builtin_encoding(clear: &[u8]) -> Vec<Option<Vec<u8>>> {
     let mut enc: Vec<Option<Vec<u8>>> = vec![None; 256];
@@ -280,11 +312,22 @@ fn parse_count(d: &[u8], q: &mut usize) -> Option<(usize, usize)> {
     Some((a, *q))
 }
 
+/// A subset Type 1 font program.
+pub struct Subset {
+    /// The clear, binary and trailer parts, and their lengths.
+    pub data: Vec<u8>,
+    pub l1: usize,
+    pub l2: usize,
+    pub l3: usize,
+    /// The glyphs kept but .notdef, sorted: the font descriptor's /CharSet.
+    pub charset: Vec<Vec<u8>>,
+}
+
 /// A subset of a Type 1 font program (the concatenated clear, binary and
-/// trailer parts of a PFB): its data and the three lengths. `None` if the
+/// trailer parts of a PFB). `None` if the
 /// font cannot be parsed, in which case the caller embeds the whole font.
 /// `encoding` replaces the font's built-in encoding (a font map's `.enc` file).
-pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, encoding: Option<&[Option<Vec<u8>>]>) -> Option<(Vec<u8>, usize, usize, usize)> {
+pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, encoding: Option<&[Option<Vec<u8>>]>) -> Option<Subset> {
     let clear = data.get(..l1)?;
     let bin = data.get(l1..l1 + l2)?;
     let trailer = &data[l1 + l2..];
@@ -361,6 +404,8 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, enco
         }
     }
     let kept: Vec<&Entry> = glyphs.iter().filter(|g| keep.contains(&&dec[g.key.0..g.key.1])).collect();
+    let mut charset: Vec<Vec<u8>> = kept.iter().map(|g| dec[g.key.0..g.key.1].to_vec()).filter(|n| n != b".notdef").collect();
+    charset.sort();
     let mut out = Vec::with_capacity(dec.len());
     let subrs_first = subrs.first().map_or(subr_begin, |e| e.whole.0);
     let subrs_last = subrs.last().map_or(subr_begin, |e| e.whole.1);
@@ -423,11 +468,11 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, enco
             clear.splice(p + 1..p + 1, ins.bytes());
         }
     }
-    let (n1, n2, n3) = (clear.len(), bin.len(), trailer.len());
-    let mut all = clear;
-    all.extend_from_slice(&bin);
-    all.extend_from_slice(trailer);
-    Some((all, n1, n2, n3))
+    let (l1, l2, l3) = (clear.len(), bin.len(), trailer.len());
+    let mut data = clear;
+    data.extend_from_slice(&bin);
+    data.extend_from_slice(trailer);
+    Some(Subset { data, l1, l2, l3, charset })
 }
 
 const STANDARD_ENCODING: [&str; 256] = {
@@ -490,7 +535,7 @@ mod tests {
     /// Aacute (a `seac` of A and acute), and subroutines 0 to 5.
     fn font() -> (Vec<u8>, usize, usize) {
         let hsbw_end = [139, 248, 136, 13, 14]; // 0 500 hsbw endchar
-        let mut p: Vec<u8> = b"dup /Private 8 dict dup begin\n/lenIV 4 def\n/Subrs 6 array\n".to_vec();
+        let mut p: Vec<u8> = b"dup /Private 8 dict dup begin\n/lenIV 4 def\n/StdVW [ 72 ] def\n/Subrs 6 array\n".to_vec();
         for n in 0..6 {
             let cs = charstring(&[139 + n, 11]); // n return
             p.extend_from_slice(format!("dup {n} {} RD ", cs.len()).as_bytes());
@@ -516,7 +561,7 @@ mod tests {
         let mut plain = vec![0u8; 4];
         plain.extend_from_slice(&p);
         let bin = encrypt(&plain, EEXEC_R);
-        let clear = b"%!PS-AdobeFont-1.0: Test\n/FontName /Test def\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 65 /A put\ndup 66 /B put\ndup 201 /Aacute put\nreadonly def\ncurrentfile eexec\n";
+        let clear = b"%!PS-AdobeFont-1.0: Test\n/ItalicAngle -14.04 def\n /CapHeight 700 def\n/FontName /Test def\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 65 /A put\ndup 66 /B put\ndup 201 /Aacute put\nreadonly def\ncurrentfile eexec\n";
         let mut all = clear.to_vec();
         all.extend_from_slice(&bin);
         all.extend_from_slice(&[b'0'; 64]);
@@ -537,12 +582,21 @@ mod tests {
     }
 
     #[test]
+    fn font_keys_are_read_like_t1_scan_keys() {
+        let (data, l1, _) = font();
+        // ItalicAngle truncates; StdVW is read from the private part, inside
+        // its array; CapHeight's line is indented.
+        assert_eq!(font_keys(&data, l1), [None, Some(700), None, Some(-14), Some(72), None]);
+    }
+
+    #[test]
     fn subset_keeps_used_glyphs_and_their_parts() {
         let (data, l1, l2) = font();
         let mut used = CharSet::default();
         used.insert(65);
-        let (out, n1, n2, n3) = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
+        let Subset { data: out, l1: n1, l2: n2, l3: n3, charset } = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
         assert_eq!(n1 + n2 + n3, out.len());
+        assert_eq!(charset, [b"A".to_vec()]);
         let (names, clear) = contents(&out, n1, n2);
         assert_eq!(names, [".notdef", "A"]);
         assert!(clear.contains("/FontName /ABCDEF+Test"));
@@ -560,15 +614,17 @@ mod tests {
         // An accented glyph brings the glyphs its `seac` combines.
         let mut used = CharSet::default();
         used.insert(201);
-        let (out, n1, n2, _) = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
+        let Subset { data: out, l1: n1, l2: n2, charset, .. } = subset(&data, l1, l2, &used, "ABCDEF", None).unwrap();
         assert_eq!(contents(&out, n1, n2).0, [".notdef", "A", "acute", "Aacute"]);
+        // /CharSet sorts the names bytewise, capitals first.
+        assert_eq!(charset, [b"A".to_vec(), b"Aacute".to_vec(), b"acute".to_vec()]);
 
         // A font map's encoding replaces the built-in one.
         let mut enc: Vec<Option<Vec<u8>>> = vec![None; 256];
         enc[66] = Some(b"A".to_vec());
         let mut used = CharSet::default();
         used.insert(66);
-        let (out, n1, n2, _) = subset(&data, l1, l2, &used, "ABCDEF", Some(&enc)).unwrap();
+        let Subset { data: out, l1: n1, l2: n2, .. } = subset(&data, l1, l2, &used, "ABCDEF", Some(&enc)).unwrap();
         assert_eq!(contents(&out, n1, n2).0, [".notdef", "A"]);
 
         // Something that is not a Type 1 font is left to be embedded whole.
