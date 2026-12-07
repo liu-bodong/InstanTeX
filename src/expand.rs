@@ -77,8 +77,8 @@ impl Engine {
                         if cmd > MAX_COMMAND {
                             self.cur_cmd = cmd;
                             self.cur_chr = chr;
-                            self.cur_cs = 0;
-                            self.cur_tok = Token::Char(cmd, chr);
+                            self.cur_cs = p;
+                            self.cur_tok = Token::Cs(p);
                             self.expand();
                         } else {
                             let t = self.cur_tok;
@@ -181,7 +181,7 @@ impl Engine {
         let mut name: Vec<u8> = Vec::with_capacity(32);
         loop {
             self.get_x_token();
-            if self.cur_cs != 0 {
+            if self.cur_cs != 0 || self.stop_requested || self.cur_cmd == STOP {
                 break;
             }
             if self.cur_chr < 256 {
@@ -190,7 +190,7 @@ impl Engine {
                 name.extend(char::from_u32(self.cur_chr).unwrap_or('?').to_string().bytes());
             }
         }
-        if self.cur_cmd != END_CS_NAME {
+        if !self.stop_requested && self.cur_cmd != END_CS_NAME {
             self.print_err("Missing ");
             self.help(&[r#"The control sequence marked <to be read again> should"#, r#"not appear between \csname and \endcsname."#]);
             self.print_esc("endcsname");
@@ -215,6 +215,9 @@ impl Engine {
         self.is_in_csname = true;
         let name = self.scan_cs_name_chars();
         self.is_in_csname = b;
+        if self.stop_requested {
+            return;
+        }
         let cs = self.intern(&name);
         self.cur_cs = cs;
         if matches!(self.eq.meaning[cs as usize], Meaning::Undefined) {
@@ -851,5 +854,41 @@ impl Engine {
         }
         self.name_in_progress = false;
         name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::FileFinder;
+
+    #[test]
+    fn scan_cs_name_chars_stops_at_eof() {
+        let mut e = Engine::new(FileFinder::default());
+        e.echo_terminal = false;
+        e.eq.int[int::END_LINE_CHAR] = -1;
+        e.push_terminal(b"abc");
+        let name = e.scan_cs_name_chars();
+        assert_eq!(name, b"abc");
+        assert!(e.stop_requested);
+    }
+
+    #[test]
+    fn pdfprimitive_expandable_preserves_cur_cs_for_insert_relax() {
+        let mut e = Engine::new(FileFinder::default());
+        e.echo_terminal = false;
+        crate::etex::enter_extended_mode(&mut e);
+        e.if_limit = IF_CODE;
+        e.push_terminal(b"\\pdfprimitive\\else");
+        e.get_next();
+        assert_eq!(e.cur_cmd, NO_EXPAND);
+        assert_eq!(e.cur_chr, 1);
+        e.expand();
+        e.get_next();
+        assert_eq!(e.cur_cs, FROZEN_RELAX);
+        e.get_next();
+        assert_ne!(e.cur_cs, 0);
+        assert_eq!(e.cur_cmd, FI_OR_ELSE);
+        assert_eq!(e.cur_chr, ELSE_CODE);
     }
 }

@@ -289,7 +289,7 @@ impl Engine {
                     Some(sh) if v > 0 && !sh.is_empty() => {
                         if q == 2 {
                             q = (v % 2) as u32;
-                            v = (v + q as i32) / 2;
+                            v = ((v as i64 + q as i64) / 2) as i32;
                         }
                         let n = (v as usize).min(sh.len());
                         // mem[par_shape_ptr+2n-q]: q=0 is the length, q=1 the indent
@@ -839,7 +839,10 @@ impl Engine {
         // nest[0..=nest_ptr] with cur_list on top
         let mut modes: Vec<i32> = self.nest.iter().map(|l| l.mode).collect();
         modes.push(self.cur_list.mode);
-        let mut p = modes.len() - 1;
+        let mut p: isize = modes.len() as isize - 1;
+        let mode_at = |idx: isize| -> i32 {
+            if idx >= 0 && (idx as usize) < modes.len() { modes[idx as usize] } else { VMODE }
+        };
         let mut a: i32 = 1;
         let mut level = self.cur_level as i32 - 1;
         self.print_nl("");
@@ -865,11 +868,9 @@ impl Engine {
             };
             let mut m;
             loop {
-                m = modes[p];
-                if p > 0 {
+                m = mode_at(p);
+                if p >= 0 {
                     p -= 1;
-                } else {
-                    m = VMODE;
                 }
                 if m != HMODE {
                     break;
@@ -906,8 +907,8 @@ impl Engine {
                         } else {
                             self.print_esc("cr");
                         }
-                        if p as i32 >= a {
-                            p = (p as i32 - a) as usize;
+                        if p >= a as isize {
+                            p -= a as isize;
                         }
                         a = 0;
                         0
@@ -954,7 +955,7 @@ impl Engine {
                 MATH_SHIFT_GROUP => {
                     if m == MMODE {
                         self.print("$$");
-                    } else if modes[p] == MMODE {
+                    } else if mode_at(p) == MMODE {
                         self.print_cmd_chr(EQ_NO, sv(2) as u32);
                     } else {
                         self.print_char(b'$');
@@ -962,7 +963,7 @@ impl Engine {
                     0
                 }
                 MATH_LEFT_GROUP => {
-                    let middle = self.left_group_is_middle(p + 1);
+                    let middle = self.left_group_is_middle((p + 1).max(0) as usize);
                     self.print_esc(if middle { "middle" } else { "left" });
                     0
                 }
@@ -972,7 +973,7 @@ impl Engine {
                 let mut i = sv(4);
                 if i != 0 {
                     if i < BOX_FLAG {
-                        let j = if modes[p].abs() == VMODE { HMOVE } else { VMOVE };
+                        let j = if mode_at(p).abs() == VMODE { HMOVE } else { VMOVE };
                         self.print_cmd_chr(j, if i > 0 { 0 } else { 1 });
                         self.print_scaled(i.abs());
                         self.print("pt");
@@ -1357,4 +1358,38 @@ impl Engine {
         self.page.ins.iter().find(|r| r.n == n).map(|r| r.height).unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::FileFinder;
+
+    fn run_etex(src: &[u8]) -> Engine {
+        let mut e = Engine::new(FileFinder::default());
+        e.echo_terminal = false;
+        enter_extended_mode(&mut e);
+        e.push_terminal(src);
+        e.main_control();
+        e
+    }
+
+    #[test]
+    fn show_groups_nested_simple_in_vmode() {
+        let e = run_etex(br"\catcode`\{=1 \catcode`\}=2 \tracingonline1 \scrollmode {{\showgroups}}\end");
+        let log = String::from_utf8_lossy(&e.log);
+        assert!(log.contains("### simple group (level 2)"), "log was: {log}");
+        assert!(log.contains("### simple group (level 1)"), "log was: {log}");
+        assert!(log.contains("### bottom level"), "log was: {log}");
+    }
+
+    #[test]
+    fn parshapedimen_max_int_no_overflow() {
+        let e = run_etex(
+            br"\scrollmode \parshape 2 10pt 200pt 30pt 180pt \parindent=\parshapedimen 2147483647 \hsize=\parshapedimen 2147483646 \end",
+        );
+        assert_eq!(e.eq.dimen[dimen::PAR_INDENT], 30 * 65536);
+        assert_eq!(e.eq.dimen[dimen::HSIZE], 180 * 65536);
+    }
+}
+
 

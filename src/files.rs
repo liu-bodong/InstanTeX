@@ -83,8 +83,9 @@ impl Index {
     fn decode(data: Vec<u8>, stamp: &[u8]) -> Option<Index> {
         let mut p = 8;
         let get = |p: &mut usize| -> Option<std::ops::Range<usize>> {
-            let n = u64::from_le_bytes(data.get(*p..*p + 8)?.try_into().ok()?) as usize;
-            let r = *p + 8..(*p + 8).checked_add(n)?;
+            let start = p.checked_add(8)?;
+            let n = usize::try_from(u64::from_le_bytes(data.get(*p..start)?.try_into().ok()?)).ok()?;
+            let r = start..start.checked_add(n)?;
             data.get(r.clone())?;
             *p = r.end;
             Some(r)
@@ -99,8 +100,21 @@ impl Index {
         let d = get(&mut p)?;
         let e = get(&mut p)?;
         let n = get(&mut p)?;
-        let dirs = data[d].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned())).collect();
-        Some(Index { dirs, entries: data[e].to_vec(), names: data[n].to_vec() })
+        let entries = &data[e];
+        let names = &data[n];
+        if entries.len() % 12 != 0 {
+            return None;
+        }
+        let dirs: Vec<PathBuf> = data[d].split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned())).collect();
+        for chunk in entries.chunks_exact(12) {
+            let off = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+            let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+            let dir = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]) as usize;
+            if !off.checked_add(len).is_some_and(|end| end <= names.len()) || dir >= dirs.len() {
+                return None;
+            }
+        }
+        Some(Index { dirs, entries: entries.to_vec(), names: names.to_vec() })
     }
 }
 
@@ -140,7 +154,7 @@ impl FileFinder {
                 if let Some(dir) = p.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                let tmp = p.with_extension("tmp");
+                let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
                 if std::fs::write(&tmp, ix.encode(&stamp)).is_ok() {
                     let _ = std::fs::rename(&tmp, p);
                 }
@@ -255,7 +269,10 @@ fn texmf_roots() -> Vec<PathBuf> {
             let _ = std::fs::create_dir_all(dir);
         }
         let text: String = roots.iter().map(|r| format!("{}\n", r.display())).collect();
-        let _ = std::fs::write(c, text);
+        let tmp = c.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, c);
+        }
     }
     roots
 }
@@ -291,4 +308,76 @@ fn discover_roots() -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_raw(stamp: &[u8], dirs: &[u8], entries: &[u8], names: &[u8]) -> Vec<u8> {
+        let mut out = b"ITEXLSR1".to_vec();
+        for b in [stamp, dirs, entries, names] {
+            out.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    fn entry_bytes(off: u32, len: u32, dir: u32) -> [u8; 12] {
+        let mut e = [0u8; 12];
+        e[0..4].copy_from_slice(&off.to_le_bytes());
+        e[4..8].copy_from_slice(&len.to_le_bytes());
+        e[8..12].copy_from_slice(&dir.to_le_bytes());
+        e
+    }
+
+    #[test]
+    fn decode_roundtrip_valid() {
+        let ix = Index {
+            dirs: vec![PathBuf::from("/texmf/tex")],
+            entries: entry_bytes(0, 9, 0).to_vec(),
+            names: b"plain.tex".to_vec(),
+        };
+        let encoded = ix.encode(b"stamp");
+        let decoded = Index::decode(encoded, b"stamp").expect("valid index should decode");
+        assert_eq!(decoded.dirs, vec![PathBuf::from("/texmf/tex")]);
+        assert_eq!(decoded.lookup(b"plain.tex"), vec![0]);
+    }
+
+    #[test]
+    fn decode_rejects_bad_magic_stamp_and_truncation() {
+        let raw = make_raw(b"stamp", b"/texmf\0", &entry_bytes(0, 5, 0), b"a.tex");
+        assert!(Index::decode(raw[..7].to_vec(), b"stamp").is_none());
+        assert!(Index::decode(raw[..raw.len() - 1].to_vec(), b"stamp").is_none());
+        assert!(Index::decode(raw.clone(), b"other").is_none());
+        let mut bad_magic = raw;
+        bad_magic[0] = b'X';
+        assert!(Index::decode(bad_magic, b"stamp").is_none());
+    }
+
+    #[test]
+    fn decode_rejects_unaligned_entries() {
+        let raw = make_raw(b"stamp", b"/texmf\0", &[0u8; 11], b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+        let raw = make_raw(b"stamp", b"/texmf\0", &[0u8; 13], b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+    }
+
+    #[test]
+    fn decode_rejects_out_of_bounds_name_slice() {
+        let raw = make_raw(b"stamp", b"/texmf\0", &entry_bytes(0, 6, 0), b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+        let raw = make_raw(b"stamp", b"/texmf\0", &entry_bytes(4, 2, 0), b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+        let raw = make_raw(b"stamp", b"/texmf\0", &entry_bytes(u32::MAX, 1, 0), b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+    }
+
+    #[test]
+    fn decode_rejects_out_of_bounds_dir_index() {
+        let raw = make_raw(b"stamp", b"/texmf\0", &entry_bytes(0, 5, 1), b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+        let raw = make_raw(b"stamp", b"", &entry_bytes(0, 5, 0), b"a.tex");
+        assert!(Index::decode(raw, b"stamp").is_none());
+    }
 }

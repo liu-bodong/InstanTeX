@@ -112,7 +112,7 @@ type Read = (u32, u32, i32, i32, i32, ImageData);
 fn read_jpeg(b: &[u8]) -> Result<Read, String> {
     let mut i = 2;
     let (mut xr, mut yr) = (0, 0);
-    while i + 4 <= b.len() {
+    while b.len().saturating_sub(i) >= 4 {
         if b[i] != 0xFF {
             i += 1;
             continue;
@@ -123,7 +123,13 @@ fn read_jpeg(b: &[u8]) -> Result<Read, String> {
             continue;
         }
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-        let seg = &b[i + 4..(i + 2 + len).min(b.len())];
+        if len < 2 {
+            return Err("reading JPEG image failed (bad segment length)".into());
+        }
+        let Some(next) = i.checked_add(2).and_then(|v| v.checked_add(len)) else {
+            return Err("reading JPEG image failed (segment length overflow)".into());
+        };
+        let seg = &b[i + 4..next.min(b.len())];
         if m == 0xE0 && seg.starts_with(b"JFIF\0") && seg.len() >= 12 {
             let units = seg[7];
             let (dx, dy) = (u16::from_be_bytes([seg[8], seg[9]]) as i32, u16::from_be_bytes([seg[10], seg[11]]) as i32);
@@ -146,7 +152,7 @@ fn read_jpeg(b: &[u8]) -> Result<Read, String> {
             let comps = seg[5];
             return Ok((w, h, xr, yr, bpc as i32, ImageData::Jpeg { data: b.to_vec(), components: comps }));
         }
-        i += 2 + len;
+        i = next;
     }
     Err("reading JPEG image failed (no marker found)".into())
 }
@@ -158,10 +164,19 @@ fn read_png(b: &[u8]) -> Result<Read, String> {
     let mut palette = None;
     let mut trns: Option<Vec<u8>> = None;
     let (mut xr, mut yr) = (0, 0);
-    while i + 8 <= b.len() {
+    while b.len().saturating_sub(i) >= 8 {
         let len = be32(&b[i..]) as usize;
+        let Some(data_end) = i.checked_add(8).and_then(|v| v.checked_add(len)) else {
+            return Err("reading PNG image failed (chunk length overflow)".into());
+        };
+        if data_end > b.len() {
+            return Err("reading PNG image failed (truncated chunk)".into());
+        }
+        let Some(next) = data_end.checked_add(4) else {
+            return Err("reading PNG image failed (chunk length overflow)".into());
+        };
         let typ = &b[i + 4..i + 8];
-        let d = &b[(i + 8).min(b.len())..(i + 8 + len).min(b.len())];
+        let d = &b[i + 8..data_end];
         match typ {
             b"IHDR" if d.len() >= 13 => {
                 w = be32(d);
@@ -180,7 +195,7 @@ fn read_png(b: &[u8]) -> Result<Read, String> {
             b"IEND" => break,
             _ => {}
         }
-        i += 12 + len;
+        i = next;
     }
     if w == 0 || h == 0 {
         return Err("reading PNG image failed".into());
@@ -270,3 +285,33 @@ fn read_png(b: &[u8]) -> Result<Read, String> {
     let data = ImageData::Png { data: z(&color), colorspace, bpc, colors, predictor: false, smask: Some(z(&alpha)), palette };
     Ok((w, h, xr, yr, bpc as i32, data))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{read_jpeg, read_png};
+
+    #[test]
+    fn jpeg_rejects_segment_length_less_than_two() {
+        assert!(read_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00]).is_err());
+        assert!(read_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]).is_err());
+        assert!(read_jpeg(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x00]).is_err());
+    }
+
+    #[test]
+    fn png_rejects_malformed_chunk_length() {
+        let mut bad_hdr = b"\x89PNG\r\n\x1a\n".to_vec();
+        bad_hdr.extend_from_slice(&u32::MAX.to_be_bytes());
+        bad_hdr.extend_from_slice(b"IHDR");
+        assert!(read_png(&bad_hdr).is_err());
+
+        let mut bad_after_ihdr = b"\x89PNG\r\n\x1a\n".to_vec();
+        bad_after_ihdr.extend_from_slice(&13u32.to_be_bytes());
+        bad_after_ihdr.extend_from_slice(b"IHDR");
+        bad_after_ihdr.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+        bad_after_ihdr.extend_from_slice(&[0, 0, 0, 0]);
+        bad_after_ihdr.extend_from_slice(&u32::MAX.to_be_bytes());
+        bad_after_ihdr.extend_from_slice(b"IDAT");
+        assert!(read_png(&bad_after_ihdr).is_err());
+    }
+}
+

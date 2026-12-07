@@ -225,8 +225,10 @@ fn entries(d: &[u8], mut q: usize, subrs: bool) -> Option<Vec<Entry>> {
         skip_ws(d, &mut q)?;
         skip_word(d, &mut q)?; // RD or -|
         q += 1; // the single space before the binary data
-        let cs = (q, q + len);
-        q += len;
+        let end = q.checked_add(len)?;
+        d.get(q..end)?;
+        let cs = (q, end);
+        q = end;
         d.get(q)?;
         skip_ws(d, &mut q)?;
         skip_word(d, &mut q)?; // ND, NP, |- or |
@@ -293,28 +295,36 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str) -> O
         }
     }
     let by_name = |n: &[u8]| glyphs.iter().find(|g| &dec[g.key.0..g.key.1] == n);
+    let subr_no = |e: &Entry| std::str::from_utf8(&dec[e.key.0..e.key.1]).ok().and_then(|s| s.parse::<usize>().ok());
     let mut called: Vec<usize> = vec![0, 1, 2, 3];
+    let mut needed = std::collections::HashSet::new();
     let mut i = 0;
-    while i < keep.len() {
-        if let Some(g) = by_name(keep[i]) {
-            if let Some((b, a)) = scan_charstring(&dec[g.cs.0..g.cs.1], len_iv, &mut called) {
-                for code in [b, a] {
-                    let n = STANDARD_ENCODING[code as usize].as_bytes();
-                    if !n.is_empty() && !keep.contains(&n) {
-                        keep.push(n);
+    while i < keep.len() || !called.is_empty() {
+        while i < keep.len() {
+            if let Some(g) = by_name(keep[i]) {
+                if let Some((b, a)) = scan_charstring(&dec[g.cs.0..g.cs.1], len_iv, &mut called) {
+                    for code in [b, a] {
+                        let n = STANDARD_ENCODING[code as usize].as_bytes();
+                        if !n.is_empty() && !keep.contains(&n) {
+                            keep.push(n);
+                        }
                     }
                 }
             }
+            i += 1;
         }
-        i += 1;
-    }
-    let subr_no = |e: &Entry| std::str::from_utf8(&dec[e.key.0..e.key.1]).ok().and_then(|s| s.parse::<usize>().ok());
-    let mut needed = vec![false; subrs.len().max(called.iter().copied().max().unwrap_or(0) + 1)];
-    while let Some(n) = called.pop() {
-        if n < needed.len() && !needed[n] {
-            needed[n] = true;
-            if let Some(e) = subrs.iter().find(|e| subr_no(e) == Some(n)) {
-                scan_charstring(&dec[e.cs.0..e.cs.1], len_iv, &mut called);
+        while let Some(n) = called.pop() {
+            if needed.insert(n) {
+                if let Some(e) = subrs.iter().find(|e| subr_no(e) == Some(n)) {
+                    if let Some((b, a)) = scan_charstring(&dec[e.cs.0..e.cs.1], len_iv, &mut called) {
+                        for code in [b, a] {
+                            let name = STANDARD_ENCODING[code as usize].as_bytes();
+                            if !name.is_empty() && !keep.contains(&name) {
+                                keep.push(name);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -329,7 +339,7 @@ pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str) -> O
     let ret = encrypt(&ret, CHARSTRING_R);
     for e in &subrs {
         let n = subr_no(e);
-        if n.map_or(true, |n| needed.get(n) == Some(&true)) {
+        if n.map_or(true, |n| needed.contains(&n)) {
             out.extend_from_slice(&dec[e.whole.0..e.whole.1]);
         } else {
             // keep the entry's own RD/NP spelling
@@ -417,3 +427,23 @@ const STANDARD_ENCODING: [&str; 256] = {
     }
     t
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_rejects_overflowing_length() {
+        let huge = format!("/a {} RD x ND\n", usize::MAX);
+        assert!(entries(huge.as_bytes(), 0, false).is_none());
+        let subr_huge = format!("dup 0 {} RD x NP\n", usize::MAX);
+        assert!(entries(subr_huge.as_bytes(), 0, true).is_none());
+        let truncated = b"/a 100 RD short ND\n";
+        assert!(entries(truncated, 0, false).is_none());
+        let valid = b"/a 3 RD abc ND\nend";
+        let parsed = entries(valid, 0, false).expect("valid entry should parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(&valid[parsed[0].key.0..parsed[0].key.1], b"a");
+        assert_eq!(&valid[parsed[0].cs.0..parsed[0].cs.1], b"abc");
+    }
+}

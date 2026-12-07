@@ -42,6 +42,17 @@ fn num(out: &mut String, x: f64) {
     }
 }
 
+fn format_zoom(zoom: Option<i32>) -> String {
+    match zoom {
+        Some(z) if z > 0 => {
+            let mut s = String::new();
+            num(&mut s, z as f64 / 1000.0);
+            s
+        }
+        _ => "null".into(),
+    }
+}
+
 struct MapEntry {
     ps_name: String,
     pfb: Option<String>,
@@ -292,11 +303,17 @@ impl Writer {
         self.offsets.push(0);
         self.offsets.len()
     }
+    fn is_written(&self, id: usize) -> bool {
+        id > 0 && self.offsets.get(id - 1).copied().unwrap_or(0) != 0
+    }
     fn begin(&mut self, id: usize) {
         self.offsets[id - 1] = self.buf.len();
         let _ = IoWrite::write_fmt(&mut self.buf, format_args!( "{id} 0 obj\n"));
     }
     fn obj(&mut self, id: usize, body: &str) {
+        if self.is_written(id) {
+            return;
+        }
         if let Some(p) = self.pending.as_mut() {
             self.offsets[id - 1] = IN_STREAM;
             p.push((id, body.to_string()));
@@ -644,11 +661,7 @@ impl<'a> Out<'a> {
                 };
                 let spec = match *kind {
                     PDF_DEST_XYZ => {
-                        let z = match zoom {
-                            Some(z) => format!("{}.{}", z / 1000, z % 1000),
-                            None => "null".into(),
-                        };
-                        format!("/XYZ {} {} {}", px(self, h), py(self, v), z)
+                        format!("/XYZ {} {} {}", px(self, h), py(self, v), format_zoom(*zoom))
                     }
                     PDF_DEST_FIT => "/Fit".into(),
                     PDF_DEST_FITH => format!("/FitH {}", py(self, v)),
@@ -1089,8 +1102,8 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         let mut annot_ids = Vec::new();
         for (obj, body) in r.annots {
             let id = match obj {
-                Some(n) => n as usize,
-                None => w.alloc(),
+                Some(n) if n > 0 && !w.is_written(n as usize) => n as usize,
+                _ => w.alloc(),
             };
             w.obj(id, &body);
             annot_ids.push(id);
@@ -1115,6 +1128,16 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             let (c, r) = out.finish();
             for (a, b) in used.iter_mut().zip(&r.used_fonts) {
                 a.union(b);
+            }
+            // PDF Form XObjects cannot carry /Annots or page-bound destinations,
+            // but emit any pre-allocated annotation objects so \pdflastannot
+            // references remain valid; destinations fall back below.
+            for (obj, body) in r.annots {
+                if let Some(id) = obj.filter(|&id| id > 0).map(|id| id as usize) {
+                    if id <= w.offsets.len() && !w.is_written(id) {
+                        w.obj(id, &body);
+                    }
+                }
             }
             form_streams.push((*n, *width, *height + *depth, c, r.xobjects));
         }
@@ -1314,7 +1337,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     let mut placed = std::collections::HashSet::new();
     let named: HashMap<i32, &Vec<u8>> = st.dests.iter().filter_map(|(k, v)| if let crate::pdfext::DestId::Name(s) = k { Some((*v, s)) } else { None }).collect();
     for (n, spec) in &all_dests {
-        placed.insert(*n);
+        if !placed.insert(*n) {
+            continue;
+        }
         if named.contains_key(n) {
             w.obj(*n as usize, &format!("<< /D {spec} >>"));
         } else {
@@ -1323,11 +1348,15 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     }
     for n in st.dests.values() {
         if !placed.contains(n) {
-            let spec = format!("[{first_page} 0 R /Fit]");
-            if named.contains_key(n) {
-                w.obj(*n as usize, &format!("<< /D {spec} >>"));
+            if first_page == 0 {
+                w.obj(*n as usize, "null");
             } else {
-                w.obj(*n as usize, &spec);
+                let spec = format!("[{first_page} 0 R /Fit]");
+                if named.contains_key(n) {
+                    w.obj(*n as usize, &format!("<< /D {spec} >>"));
+                } else {
+                    w.obj(*n as usize, &spec);
+                }
             }
         }
     }
@@ -1635,5 +1664,21 @@ fn walk_v(b: &mut BoxNode, cur_h: Scaled, cur_v: Scaled, f: &mut dyn FnMut(&mut 
             Node::Kern { width, .. } => cur_v += *width,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_zoom;
+
+    #[test]
+    fn format_zoom_handles_zero_negative_and_fractional() {
+        assert_eq!(format_zoom(None), "null");
+        assert_eq!(format_zoom(Some(0)), "null");
+        assert_eq!(format_zoom(Some(-1500)), "null");
+        assert_eq!(format_zoom(Some(1000)), "1");
+        assert_eq!(format_zoom(Some(1050)), "1.05");
+        assert_eq!(format_zoom(Some(5)), "0.005");
+        assert_eq!(format_zoom(Some(1250)), "1.25");
     }
 }
