@@ -1025,6 +1025,7 @@ impl Engine {
             };
             let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
             self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
+            self.run_form_whatsits(pdf_out);
             let mut page_group = false;
             for (name, group) in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
@@ -1060,6 +1061,34 @@ impl Engine {
 
     /// pdfTeX prints `{file.enc}` when a re-encoded font is first used.
     /// pdfTeX also reads its font map when the first font is used, and says so.
+    /// pdfTeX's `literal` for a \special: `PDF:` and `pdf:` specials become
+    /// PDF literals (`direct:` and `page:` select the mode); others are
+    /// ignored, with a warning unless they are `src:` specials or empty.
+    fn pdf_special(&mut self, w: &mut crate::node::Whatsit) {
+        use crate::node::{PdfData, Whatsit, DIRECT_ALWAYS, DIRECT_PAGE, SET_ORIGIN};
+        let Whatsit::Special { toks } = w else { return };
+        let t = toks.clone();
+        let s = self.tokens_to_string(&t);
+        if let Some(rest) = s.strip_prefix(b"PDF:").or_else(|| s.strip_prefix(b"pdf:")) {
+            let (mode, rest) = if let Some(r) = rest.strip_prefix(b"direct:") {
+                (DIRECT_ALWAYS, r)
+            } else if let Some(r) = rest.strip_prefix(b"page:") {
+                (DIRECT_PAGE, r)
+            } else {
+                (SET_ORIGIN, rest)
+            };
+            *w = Whatsit::PdfLiteral { mode, late: false, data: PdfData::Str(rest.to_vec()) };
+            return;
+        }
+        if !(s.is_empty() || s.starts_with(b"SRC:") || s.starts_with(b"src:")) {
+            self.print_nl("Non-PDF special ignored!");
+            self.print_nl("<special> ");
+            let shown = s[..s.len().min(64)].to_vec();
+            self.print_bytes(&shown);
+            self.print_ln();
+        }
+    }
+
     fn font_first_used(&mut self, f: u16) {
         // An expanded font is drawn with its base font.
         let b = self.fonts.get(f as usize).map_or(0, |x| x.ex.blink);
@@ -1096,6 +1125,28 @@ impl Engine {
         }
     }
 
+    /// Resolves the whatsits of the forms first used on the page just shipped,
+    /// and of forms they use in turn, after the page, as pdfTeX ships them.
+    fn run_form_whatsits(&mut self, pdf_out: bool) {
+        while !self.pdf.forms_pending.is_empty() {
+            for n in std::mem::take(&mut self.pdf.forms_pending) {
+                let Some(crate::pdfext::PdfObj::XForm { b, height, depth, .. }) = self.pdf.objs.get_mut(&n) else { continue };
+                let mut bx = std::mem::replace(b, Box::new(Node::Penalty(0)));
+                let h = *height + *depth;
+                for cs in &mut self.pdf.color_stacks {
+                    cs.form_stack.clear();
+                    cs.form_current = cs.form_init.clone();
+                }
+                self.pdf.form_mode = true;
+                self.run_whatsits(&mut bx, 0, 0, h, pdf_out);
+                self.pdf.form_mode = false;
+                if let Some(crate::pdfext::PdfObj::XForm { b, .. }) = self.pdf.objs.get_mut(&n) {
+                    *b = bx;
+                }
+            }
+        }
+    }
+
     /// Executes \openout, \write and \closeout nodes in shipping order (§1366),
     /// and resolves pdfTeX's whatsits (late literals, colour stacks,
     /// \pdfsavepos), which need the position on the page.
@@ -1121,8 +1172,16 @@ impl Engine {
                     let t = toks.clone();
                     let s = self.expand_write_toks(&t);
                     *w = Whatsit::Special { toks: s.into() };
+                    if pdf_out {
+                        self.pdf_special(w);
+                    }
                 }
-                Whatsit::Language { .. } | Whatsit::Special { .. } => {}
+                Whatsit::Special { .. } => {
+                    if pdf_out {
+                        self.pdf_special(w);
+                    }
+                }
+                Whatsit::Language { .. } => {}
                 _ => self.pdf_ship_whatsit(w, (hoff + h, page_height - (voff + v))),
             }
         };

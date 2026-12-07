@@ -214,6 +214,7 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
         }
         ini = false;
         etex = e.etex;
+        e.tcx_printable = true;
     } else if etex {
         instantex::etex::enter_extended_mode(&mut e);
         if !ini {
@@ -239,18 +240,20 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
         e.job_name = j.clone().into_bytes();
         e.jobname_set = true;
     } else if !from_input {
-        e.job_name = PathBuf::from(file).file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_else(|| b"texput".to_vec());
+        e.job_name = instantex::files::quote_job_name(PathBuf::from(file).file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_else(|| b"texput".to_vec()));
         e.jobname_set = true;
     }
     let mut first = String::new();
     if !ini && fmt.is_none() {
         first.push_str("\\input plain ");
     }
+    // A name with spaces is quoted, as TeX Live does with its command line.
+    let quoted = if !file.starts_with('\\') && file.contains(' ') { format!("\"{file}\"") } else { file.clone() };
     if file.starts_with('\\') || direct {
-        first.push_str(file);
+        first.push_str(&quoted);
     } else {
         first.push_str("\\input ");
-        first.push_str(file);
+        first.push_str(&quoted);
     }
     if !resumed {
         e.push_terminal(first.as_bytes());
@@ -282,7 +285,8 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
     if !e.jobname_set {
         e.job_name = b"texput".to_vec();
     }
-    let stem = String::from_utf8_lossy(&e.job_name).into_owned();
+    // Output files are named without the quotes of a job name with spaces.
+    let stem = String::from_utf8_lossy(&e.job_name).replace('"', "");
     if e.dump_requested {
         if ini {
             if let Some(data) = e.store_fmt_file() {

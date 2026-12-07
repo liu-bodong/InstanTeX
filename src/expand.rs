@@ -806,7 +806,7 @@ impl Engine {
         if !self.jobname_set {
             self.jobname_set = true;
             let stem = path.file_stem().map(|s| s.to_string_lossy().as_bytes().to_vec()).unwrap_or_default();
-            self.job_name = stem;
+            self.job_name = crate::files::quote_job_name(stem);
         }
         let shown = self.finder.shown_name(&path);
         if self.term_offset + shown.len() > self.max_print_line - 2 {

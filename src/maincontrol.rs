@@ -309,6 +309,11 @@ impl Engine {
 
     pub fn char_warning(&mut self, f: usize, c: u32) {
         if self.eq.int[int::TRACING_LOST_CHARS] > 0 {
+            // e-TeX: \tracinglostchars > 1 shows the warning on the terminal too.
+            let online = self.eq.int[int::TRACING_ONLINE];
+            if self.etex && self.eq.int[int::TRACING_LOST_CHARS] > 1 {
+                self.eq.int[int::TRACING_ONLINE] = 1;
+            }
             let old = self.begin_diagnostic();
             self.print_nl("Missing character: There is no ");
             self.print_ch(c);
@@ -317,6 +322,7 @@ impl Engine {
             self.slow_print(&n);
             self.print_char(b'!');
             self.end_diagnostic(false, old);
+            self.eq.int[int::TRACING_ONLINE] = online;
         }
     }
 
@@ -1687,7 +1693,15 @@ impl Engine {
                 self.print_nl("\\openout");
                 self.print_int(j as i64);
                 self.print(" = `");
+                // TeX Live's print_file_name quotes a name with spaces.
+                let q = n.contains(&b' ');
+                if q {
+                    self.print_char(b'"');
+                }
                 self.print_bytes(&n);
+                if q {
+                    self.print_char(b'"');
+                }
                 self.print("'.");
                 self.print_nl("");
                 self.print_ln();

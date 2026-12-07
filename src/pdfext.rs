@@ -57,6 +57,17 @@ pub struct ColorStack {
     pub page_start: bool,
     pub page_current: Vec<u8>,
     pub page_stack: Vec<Vec<u8>>,
+    /// The stack inside a form (\pdfxform): it starts from `form_init`
+    /// in every form, as in pdfTeX.
+    pub form_init: Vec<u8>,
+    pub form_current: Vec<u8>,
+    pub form_stack: Vec<Vec<u8>>,
+}
+
+impl ColorStack {
+    fn new(mode: u8, page_start: bool, init: Vec<u8>) -> Self {
+        ColorStack { mode, page_start, page_current: init.clone(), page_stack: Vec::new(), form_init: init.clone(), form_current: init, form_stack: Vec::new() }
+    }
 }
 
 const COLOR_DEFAULT: &[u8] = b"0 g 0 G";
@@ -106,6 +117,13 @@ pub struct PdfState {
     pub image_notes: Vec<(String, bool)>,
     /// \pdfmatch's last match: the position and text of the match and its groups.
     pub last_match: Vec<Option<(usize, Vec<u8>)>>,
+    /// Whether whatsits are being resolved inside a form rather than a page.
+    pub form_mode: bool,
+    /// Forms whose whatsits have been resolved, and forms referenced on the
+    /// page being shipped that are still to be resolved (pdfTeX's
+    /// `pdf_xform_list`).
+    pub forms_shipped: std::collections::HashSet<i32>,
+    pub forms_pending: Vec<i32>,
 }
 
 impl Default for PdfState {
@@ -126,7 +144,7 @@ impl Default for PdfState {
             dests_placed: Default::default(),
             page_objs: HashMap::new(),
             threads: HashMap::new(),
-            color_stacks: vec![ColorStack { mode: DIRECT_ALWAYS, page_start: true, page_current: COLOR_DEFAULT.to_vec(), page_stack: Vec::new() }],
+            color_stacks: vec![ColorStack::new(DIRECT_ALWAYS, true, COLOR_DEFAULT.to_vec())],
             last_obj: 0,
             last_xform: 0,
             last_ximage: 0,
@@ -144,6 +162,9 @@ impl Default for PdfState {
             images_written: Default::default(),
             image_notes: Vec::new(),
             last_match: Vec::new(),
+            form_mode: false,
+            forms_shipped: Default::default(),
+            forms_pending: Vec::new(),
         }
     }
 }
@@ -1152,31 +1173,38 @@ impl Engine {
                     return;
                 }
                 let d = data.as_ref().map(|d| d.bytes().to_vec()).unwrap_or_default();
+                let form = self.pdf.form_mode;
                 let cs = &mut self.pdf.color_stacks[si];
                 let mode = cs.mode;
+                let (current, stack) = if form { (&mut cs.form_current, &mut cs.form_stack) } else { (&mut cs.page_current, &mut cs.page_stack) };
                 let out = match *cmd {
                     COLORSTACK_SET => {
-                        cs.page_current = d.clone();
+                        *current = d.clone();
                         d
                     }
                     COLORSTACK_PUSH => {
-                        let old = std::mem::replace(&mut cs.page_current, d.clone());
-                        cs.page_stack.push(old);
+                        let old = std::mem::replace(current, d.clone());
+                        stack.push(old);
                         d
                     }
-                    COLORSTACK_POP => match cs.page_stack.pop() {
+                    COLORSTACK_POP => match stack.pop() {
                         Some(v) => {
-                            cs.page_current = v.clone();
+                            *current = v.clone();
                             v
                         }
                         None => {
-                            eprintln!("pdfTeX warning: pop empty color page stack {si}");
+                            eprintln!("pdfTeX warning: pop empty color {} stack {si}", if form { "form" } else { "page" });
                             Vec::new()
                         }
                     },
-                    _ => cs.page_current.clone(),
+                    _ => current.clone(),
                 };
                 *w = if out.is_empty() { Whatsit::PdfSimple { code: 0 } } else { Whatsit::PdfLiteral { mode, late: false, data: PdfData::Str(out) } };
+            }
+            Whatsit::PdfRefXForm { n, .. } => {
+                if self.pdf.forms_shipped.insert(*n) {
+                    self.pdf.forms_pending.push(*n);
+                }
             }
             Whatsit::PdfRefXImage { n, .. } => {
                 if self.pdf.images_written.insert(*n) {
@@ -1200,7 +1228,7 @@ impl Engine {
         if self.pdf.color_stacks.len() >= 32768 {
             return -1;
         }
-        self.pdf.color_stacks.push(ColorStack { mode, page_start: page, page_current: init, page_stack: Vec::new() });
+        self.pdf.color_stacks.push(ColorStack::new(mode, page, init));
         self.pdf.color_stacks.len() as i32 - 1
     }
 

@@ -391,6 +391,7 @@ impl Eqtb {
         for d in [dimen::PDF_IGNORED_DIMEN, dimen::PDF_EACH_LINE_HEIGHT, dimen::PDF_EACH_LINE_DEPTH, dimen::PDF_FIRST_LINE_HEIGHT, dimen::PDF_LAST_LINE_DEPTH] {
             dimens[d] = -65536000;
         }
+        dimens[dimen::PDF_PX_DIMEN] = 65782; // one bp
         let n_dimen = dimen::COUNT + NUM_REGS;
         let n_glue = glue::COUNT + 2 * NUM_REGS;
         let n_toks = toks::COUNT + NUM_REGS;

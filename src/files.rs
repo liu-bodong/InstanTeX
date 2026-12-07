@@ -154,6 +154,19 @@ pub fn name_ok(name: &str, choice: &str, default: &str) -> bool {
     !name.split('/').any(|part| part == "..")
 }
 
+/// TeX Live puts a job name that contains spaces in quotes (so `\jobname.aux`
+/// is one file name).
+pub fn quote_job_name(stem: Vec<u8>) -> Vec<u8> {
+    if stem.contains(&b' ') {
+        let mut q = vec![b'"'];
+        q.extend(stem);
+        q.push(b'"');
+        q
+    } else {
+        stem
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct FileFinder {
     pub cwd: PathBuf,
@@ -162,11 +175,13 @@ pub struct FileFinder {
     /// When recording, every path probed: (path, whether it was found).
     /// A preamble snapshot depends on all of them staying as they were.
     pub probes: std::cell::RefCell<Option<Vec<(PathBuf, bool)>>>,
+    /// Directory listings for case-insensitive lookups, with the directory's mtime.
+    listings: std::cell::RefCell<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Vec<String>)>>,
 }
 
 impl FileFinder {
     pub fn new(cwd: PathBuf) -> FileFinder {
-        FileFinder { cwd, index: std::cell::OnceCell::new(), probes: Default::default() }
+        FileFinder { cwd, ..Default::default() }
     }
 
     fn index(&self) -> &Index {
@@ -251,6 +266,26 @@ impl FileFinder {
                     .or_else(|| paths.iter().find(|p| p.is_file()));
                 if let Some(p) = pick {
                     return Some(p.clone());
+                }
+            }
+        }
+        // Like kpathsea (texmf_casefold_search), accept a name that differs
+        // only in case when nothing matches exactly.
+        for c in &candidates {
+            let p = if Path::new(c).is_absolute() { PathBuf::from(c) } else { self.cwd.join(c) };
+            let (Some(dir), Some(base)) = (p.parent(), p.file_name().and_then(|b| b.to_str())) else { continue };
+            let Ok(meta) = std::fs::metadata(dir) else { continue };
+            let mtime = meta.modified().ok();
+            let mut ls = self.listings.borrow_mut();
+            let entry = ls.entry(dir.to_path_buf()).or_default();
+            if entry.0 != mtime || mtime.is_none() {
+                let names = std::fs::read_dir(dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+                *entry = (mtime, names);
+            }
+            if let Some(n) = entry.1.iter().find(|n| n.eq_ignore_ascii_case(base)) {
+                let q = dir.join(n);
+                if q.is_file() {
+                    return Some(q);
                 }
             }
         }
