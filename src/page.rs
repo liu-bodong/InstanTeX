@@ -1033,6 +1033,9 @@ impl Engine {
                     self.print_char(b'}');
                 }
             }
+            if pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0 {
+                self.announce_encodings(&p);
+            }
             for name in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
                 self.print(&name);
@@ -1054,6 +1057,49 @@ impl Engine {
             self.print_char(b']');
         }
         self.dead_cycles = 0;
+    }
+
+    /// pdfTeX prints `{file.enc}` when a re-encoded font is first used.
+    fn announce_encodings(&mut self, p: &Node) {
+        fn fonts(n: &Node, out: &mut Vec<u16>) {
+            match n {
+                Node::Char { font, .. } | Node::Lig { font, .. } => {
+                    if !out.contains(font) {
+                        out.push(*font);
+                    }
+                }
+                Node::HList(b) | Node::VList(b) => b.list.iter().for_each(|x| fonts(x, out)),
+                Node::Disc { replace: _, .. } => {}
+                Node::Glue { leader: Some(l), .. } => fonts(l, out),
+                _ => {}
+            }
+        }
+        let mut used = Vec::new();
+        fonts(p, &mut used);
+        for f in used {
+            if !self.fonts_shipped.insert(f) {
+                continue;
+            }
+            if self.map_encodings.is_none() {
+                self.map_encodings = Some(crate::pdf::map_encodings(&self.finder));
+            }
+            let name = String::from_utf8_lossy(&self.fonts[f as usize].name).into_owned();
+            // A virtual font's encodings are those of the fonts it draws with.
+            let mut names = vec![name.clone()];
+            if !self.map_encodings.as_ref().is_some_and(|m| m.contains_key(&name)) {
+                names = crate::vf::base_names(&self.finder, &name);
+            }
+            for name in names {
+                let Some(enc) = self.map_encodings.as_ref().and_then(|m| m.get(&name)).cloned() else { continue };
+                if self.encodings_shipped.insert(enc.clone()) {
+                    if let Some(path) = self.finder.find(&enc, "", "fonts/enc") {
+                        self.print_char(b'{');
+                        self.print(&path.display().to_string());
+                        self.print_char(b'}');
+                    }
+                }
+            }
+        }
     }
 
     /// Executes \openout, \write and \closeout nodes in shipping order (§1366),

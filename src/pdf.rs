@@ -45,6 +45,11 @@ fn num(out: &mut String, x: f64) {
 struct MapEntry {
     ps_name: String,
     pfb: Option<String>,
+    /// The `.enc` file that re-encodes the font, if any.
+    enc: Option<String>,
+    /// `SlantFont` and `ExtendFont`.
+    slant: f64,
+    extend: f64,
 }
 
 /// Where pdfTeX's font map is.
@@ -53,6 +58,28 @@ pub fn map_file_path(finder: &FileFinder) -> Option<PathBuf> {
         let p = PathBuf::from("/var/lib/texmf/fonts/map/pdftex/updmap/pdftex.map");
         p.is_file().then_some(p)
     })
+}
+
+/// The words of a map line; a `"..."` group is one word, without the quotes.
+fn map_words(line: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(r) = rest.strip_prefix('"') {
+            let end = r.find('"').unwrap_or(r.len());
+            out.push((true, r[..end].to_string()));
+            rest = r.get(end + 1..).unwrap_or("");
+        } else {
+            let end = rest.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(rest.len());
+            out.push((false, rest[..end].to_string()));
+            rest = &rest[end..];
+        }
+    }
+    out
 }
 
 fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
@@ -64,32 +91,56 @@ fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
         if line.is_empty() || line.starts_with('%') || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let Some(tfm) = parts.next() else { continue };
-        let mut ps_name = None;
-        let mut pfb = None;
-        let mut has_special = false;
-        for p in parts {
-            if let Some(f) = p.strip_prefix("<<").or_else(|| p.strip_prefix('<')).or_else(|| p.strip_prefix("<[")) {
-                if f.ends_with(".pfb") || f.ends_with(".pfa") {
-                    pfb = Some(f.to_string());
-                } else if f.ends_with(".enc") {
-                    has_special = true;
+        let words = map_words(line);
+        let Some((_, tfm)) = words.first() else { continue };
+        let mut e = MapEntry { ps_name: String::new(), pfb: None, enc: None, slant: 0.0, extend: 1.0 };
+        for (quoted, p) in &words[1..] {
+            if *quoted {
+                // PostScript code: `0.167 SlantFont`, `1.2 ExtendFont`, `TeXBase1Encoding ReEncodeFont`.
+                let toks: Vec<&str> = p.split_whitespace().collect();
+                for (i, t) in toks.iter().enumerate() {
+                    let arg = || i.checked_sub(1).and_then(|j| toks[j].parse::<f64>().ok());
+                    match *t {
+                        "SlantFont" => e.slant = arg().unwrap_or(0.0),
+                        "ExtendFont" => e.extend = arg().unwrap_or(1.0),
+                        _ => {}
+                    }
                 }
-            } else if p.starts_with('"') {
-                has_special = true;
-            } else if ps_name.is_none() && !p.chars().all(|c| c.is_ascii_digit()) {
-                ps_name = Some(p.to_string());
+            } else if let Some(f) = p.strip_prefix("<<").or_else(|| p.strip_prefix("<[")).or_else(|| p.strip_prefix('<')) {
+                if f.ends_with(".enc") {
+                    e.enc = Some(f.to_string());
+                } else if f.ends_with(".pfb") || f.ends_with(".pfa") {
+                    e.pfb = Some(f.to_string());
+                }
+            } else if e.ps_name.is_empty() && !p.chars().all(|c| c.is_ascii_digit()) {
+                e.ps_name = p.to_string();
             }
         }
-        if let Some(ps) = ps_name {
-            // Re-encoded or transformed fonts are not embedded yet (but they
-            // are not METAFONT fonts either).
-            let pfb = if has_special { None } else { pfb };
-            m.entry(tfm.to_string()).or_insert(MapEntry { ps_name: ps, pfb });
+        if !e.ps_name.is_empty() {
+            m.entry(tfm.to_string()).or_insert(e);
         }
     }
     m
+}
+
+/// The `.enc` file of each re-encoded font in the font map, by TFM name.
+pub fn map_encodings(finder: &FileFinder) -> HashMap<String, String> {
+    load_map(finder).into_iter().filter_map(|(k, e)| Some((k, e.enc?))).collect()
+}
+
+/// Reads a PostScript encoding vector (`/Name [ /a /b ... ] def`).
+fn read_enc(data: &str) -> Vec<Option<Vec<u8>>> {
+    let mut v = Vec::with_capacity(256);
+    let text: String = data.lines().map(|l| l.split('%').next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+    if let (Some(a), Some(b)) = (text.find('['), text.rfind(']')) {
+        for t in text[a + 1..b].split_whitespace() {
+            if let Some(n) = t.strip_prefix('/') {
+                v.push(if n == ".notdef" { None } else { Some(n.as_bytes().to_vec()) });
+            }
+        }
+    }
+    v.resize(256, None);
+    v
 }
 
 struct Type1 {
@@ -106,14 +157,17 @@ struct Type1 {
 ///
 /// The program is subset to the glyphs of `chars`; the result's last part is
 /// the font name to use, `ps` with the subset tag.
-fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str) -> Option<(String, Vec<u8>, [i32; 4], String)> {
+/// `enc` is the font map's encoding (its name and glyphs), `slant` and
+/// `extend` its `SlantFont` and `ExtendFont`, applied to the /FontMatrix.
+fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &str, enc: Option<&(String, Vec<Option<Vec<u8>>>)>, slant: f64, extend: f64) -> Option<(String, Vec<u8>, [i32; 4], String)> {
     let stamp = crate::snapshot::file_stamp(path)?;
-    let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
+    let variant = format!("{} {slant} {extend}", enc.map_or("", |e| e.0.as_str()));
+    let key = format!("{}\n{}\n{:?}\n{compress}\n{:x?}\n{variant}\n", crate::fmt::build_id(), path.display(), stamp, chars.0);
     let cache = crate::files::cache_base().map(|b| {
         use std::hash::{Hash, Hasher};
         // One file per font, so that it is replaced when the glyphs change.
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (path, compress).hash(&mut h);
+        (path, compress, &variant).hash(&mut h);
         b.join("fonts").join(format!("{:016x}", h.finish()))
     });
     if let Some(c) = &cache {
@@ -130,9 +184,12 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
             }
         }
     }
-    let t1 = read_pfb(&std::fs::read(path).ok()?)?;
-    let tag = crate::t1subset::subset_tag(ps, chars);
-    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag) {
+    let mut t1 = read_pfb(&std::fs::read(path).ok()?)?;
+    if slant != 0.0 || extend != 1.0 {
+        transform_font_matrix(&mut t1, slant, extend);
+    }
+    let tag = crate::t1subset::subset_tag(&format!("{ps}{variant}"), chars);
+    let (prog, l1, l2, l3, name) = match crate::t1subset::subset(&t1.data, t1.l1, t1.l2, chars, &tag, enc.map(|e| e.1.as_slice())) {
         Some((d, a, b, c)) => (d, a, b, c, format!("{tag}+{ps}")),
         None => (t1.data, t1.l1, t1.l2, t1.l3, ps.to_string()),
     };
@@ -152,6 +209,27 @@ fn font_program(path: &std::path::Path, compress: bool, chars: &CharSet, ps: &st
         }
     }
     Some((dict, data, t1.bbox, name))
+}
+
+/// Applies `SlantFont` and `ExtendFont` to a Type 1 font's /FontMatrix, as
+/// pdfTeX does when it embeds a slanted or extended font.
+fn transform_font_matrix(t1: &mut Type1, slant: f64, extend: f64) {
+    let clear = &t1.data[..t1.l1];
+    let Some(k) = clear.windows(11).position(|w| w == b"/FontMatrix") else { return };
+    let Some(a) = clear[k..].iter().position(|&c| c == b'[' || c == b'{').map(|i| k + i) else { return };
+    let Some(b) = clear[a..].iter().position(|&c| c == b']' || c == b'}').map(|i| a + i) else { return };
+    let nums: Vec<f64> = String::from_utf8_lossy(&clear[a + 1..b]).split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    if nums.len() != 6 {
+        return;
+    }
+    // [a b c d e f] * [extend 0 slant 1 0 0]
+    let m = [nums[0] * extend, nums[1] * extend, nums[0] * slant + nums[2], nums[1] * slant + nums[3], nums[4], nums[5]];
+    let text = format!("{} {} {} {} {} {}", m[0], m[1], m[2], m[3], m[4], m[5]);
+    let mut data = t1.data[..a + 1].to_vec();
+    data.extend_from_slice(text.as_bytes());
+    data.extend_from_slice(&t1.data[b..]);
+    t1.l1 = t1.l1 + data.len() - t1.data.len();
+    t1.data = data;
 }
 
 fn read_pfb(bytes: &[u8]) -> Option<Type1> {
@@ -459,6 +537,24 @@ impl<'a> Out<'a> {
     fn char(&mut self, f: usize, c: u16, h: Scaled, v: Scaled) {
         if let Some((base, shift)) = self.fonts[f].letterspace {
             return self.char(base, c, h + shift, v);
+        }
+        let fonts = self.fonts;
+        if let Some(vf) = &fonts[f].vf {
+            let width = |g: usize, ch: u16| fonts.get(g).map_or(0, |x| x.char_width(ch));
+            let mut ops = Vec::new();
+            crate::vf::run(vf, c, fonts[f].size, h, v, &width, &mut |op| ops.push(op));
+            for op in ops {
+                match op {
+                    crate::vf::Op::Char { font, c, h, v } => {
+                        // A virtual font may use another virtual font, but not itself.
+                        if font != f {
+                            self.char(font, c, h, v);
+                        }
+                    }
+                    crate::vf::Op::Rule { h, v, w, ht } => self.rule(h, v, w, ht),
+                }
+            }
+            return;
         }
         let font = &self.fonts[f];
         let fs = bp(font.size);
@@ -1063,6 +1159,9 @@ fn has(s: &[u8], key: &str) -> bool {
 
 /// Writes all shipped pages as a PDF document.
 pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
+    // Virtual fonts bring the real fonts they draw with.
+    let with_vf = crate::vf::attach(fonts, finder);
+    let fonts: &[Font] = with_vf.as_deref().unwrap_or(fonts);
     let st = doc.pdf;
     let compress = doc.compress;
     let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None, pending: compress.then(Vec::new), in_stream: Vec::new() };
@@ -1121,14 +1220,27 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     }
     // Fonts
     let map = load_map(finder);
-    // Each font file is subset to the characters of every font that uses it.
+    // Encoding vectors from the map's .enc files.
+    let mut encodings: HashMap<String, Option<(String, Vec<Option<Vec<u8>>>)>> = HashMap::new();
+    for e in map.values() {
+        if let Some(enc) = &e.enc {
+            encodings.entry(enc.clone()).or_insert_with(|| {
+                let path = finder.find(enc, "", "fonts/enc")?;
+                Some((enc.clone(), read_enc(&std::fs::read_to_string(path).ok()?)))
+            });
+        }
+    }
+    // A font file is embedded once for each way it is used (encoding, slant,
+    // extension), subset to the characters of every font that uses it so.
+    let variant = |e: &MapEntry| format!("{}|{}|{}|{}", e.pfb.as_deref().unwrap_or(""), e.enc.as_deref().unwrap_or(""), e.slant, e.extend);
     let mut file_chars: HashMap<String, CharSet> = HashMap::new();
     for (f, font) in fonts.iter().enumerate() {
-        if let Some(pfb) = map.get(String::from_utf8_lossy(&font.name).as_ref()).and_then(|e| e.pfb.clone()) {
-            file_chars.entry(pfb).or_default().union(&used[f]);
+        if let Some(e) = map.get(String::from_utf8_lossy(&font.name).as_ref()).filter(|e| e.pfb.is_some()) {
+            file_chars.entry(variant(e)).or_default().union(&used[f]);
         }
     }
     let mut file_cache: HashMap<String, (usize, [i32; 4], String)> = HashMap::new();
+    let mut enc_objs: HashMap<(String, CharSet), usize> = HashMap::new();
     let mut font_res = String::from("/Font << ");
     for (f, font) in fonts.iter().enumerate() {
         if used[f].is_empty() {
@@ -1157,16 +1269,19 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 continue;
             }
         }
-        if let Some(pfb) = entry.and_then(|e| e.pfb.clone()) {
-            let cached = if let Some(c) = file_cache.get(&pfb) {
+        let enc = entry.and_then(|e| e.enc.as_ref()).and_then(|n| encodings.get(n)).and_then(|e| e.as_ref());
+        if let Some(e) = entry.filter(|e| e.pfb.is_some()) {
+            let pfb = e.pfb.clone().unwrap_or_default();
+            let key = variant(e);
+            let cached = if let Some(c) = file_cache.get(&key) {
                 Some(c.clone())
             } else if let Some(path) = finder.find(&pfb, "", "fonts/type1") {
-                let chars = file_chars.get(&pfb).copied().unwrap_or_default();
-                match font_program(&path, compress, &chars, &ps) {
+                let chars = file_chars.get(&key).copied().unwrap_or_default();
+                match font_program(&path, compress, &chars, &ps, enc, e.slant, e.extend) {
                     Some((dict, data, bbox, tagged)) => {
                         let id = w.alloc();
                         w.raw_stream(id, &dict, &data, compress);
-                        file_cache.insert(pfb.clone(), (id, bbox, tagged.clone()));
+                        file_cache.insert(key.clone(), (id, bbox, tagged.clone()));
                         Some((id, bbox, tagged))
                     }
                     None => None,
@@ -1186,6 +1301,28 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 );
                 desc_ref = format!(" /FontDescriptor {did} 0 R");
             }
+        }
+        if let Some((enc_name, glyphs)) = enc {
+            // The characters used, named by the encoding, as pdfTeX writes them.
+            let id = *enc_objs.entry((enc_name.clone(), used[f])).or_insert_with(|| {
+                let mut d = String::from("<< /Type /Encoding /Differences [");
+                let mut prev: Option<u8> = None;
+                for c in used[f].iter() {
+                    if prev.map_or(true, |p| p as u16 + 1 != c as u16) {
+                        let _ = write!(d, " {c}");
+                    }
+                    let n = glyphs[c as usize].as_deref().unwrap_or(b".notdef");
+                    let mut nm = Vec::new();
+                    crate::pdfread::write_name(n, &mut nm);
+                    d.push_str(&String::from_utf8_lossy(&nm));
+                    prev = Some(c);
+                }
+                d.push_str("] >>");
+                let id = w.alloc();
+                w.obj(id, &d);
+                id
+            });
+            let _ = write!(desc_ref, " /Encoding {id} 0 R");
         }
         w.obj(
             font_ids[f],

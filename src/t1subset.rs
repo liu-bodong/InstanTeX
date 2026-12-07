@@ -253,11 +253,15 @@ fn parse_count(d: &[u8], q: &mut usize) -> Option<(usize, usize)> {
 /// A subset of a Type 1 font program (the concatenated clear, binary and
 /// trailer parts of a PFB): its data and the three lengths. `None` if the
 /// font cannot be parsed, in which case the caller embeds the whole font.
-pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str) -> Option<(Vec<u8>, usize, usize, usize)> {
+/// `encoding` replaces the font's built-in encoding (a font map's `.enc` file).
+pub fn subset(data: &[u8], l1: usize, l2: usize, used: &CharSet, tag: &str, encoding: Option<&[Option<Vec<u8>>]>) -> Option<(Vec<u8>, usize, usize, usize)> {
     let clear = data.get(..l1)?;
     let bin = data.get(l1..l1 + l2)?;
     let trailer = &data[l1 + l2..];
-    let enc = builtin_encoding(clear);
+    let enc = match encoding {
+        Some(e) => e.to_vec(),
+        None => builtin_encoding(clear),
+    };
     let dec = decrypt(bin, EEXEC_R);
     let len_iv = find(&dec, b"/lenIV")
         .and_then(|k| {

@@ -80,6 +80,9 @@ pub struct Font {
     pub pdf_codes: [Option<Vec<i32>>; 8],
     /// A \letterspacefont: the font whose glyphs are drawn, shifted right by the amount.
     pub letterspace: Option<(usize, Scaled)>,
+    /// The virtual font's packets, loaded when the PDF is written.
+    #[serde(skip)]
+    pub vf: Option<std::sync::Arc<crate::vf::Vf>>,
 }
 
 pub const LP_CODE: usize = 0;
@@ -119,6 +122,7 @@ impl Font {
             used: false,
             pdf_codes: Default::default(),
             letterspace: None,
+            vf: None,
         }
     }
 
@@ -429,6 +433,7 @@ pub fn read_tfm(data: &[u8], s: Scaled) -> Result<Font, TfmError> {
         used: false,
             pdf_codes: Default::default(),
             letterspace: None,
+            vf: None,
     };
     if bchar <= font.ec && bchar >= font.bc && font.char_exists(bchar) {
         font.false_bchar = NON_CHAR;

@@ -20,6 +20,7 @@ pub mod image;
 pub mod pdfread;
 pub mod shell;
 pub mod synctex;
+pub mod vf;
 pub mod expand;
 pub mod files;
 pub mod fmt;

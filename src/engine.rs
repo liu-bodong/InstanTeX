@@ -244,6 +244,11 @@ pub struct Engine {
     pub first_count: usize,
     /// Every source file read, indexed by source id (0 is the terminal).
     pub sources: Vec<std::path::PathBuf>,
+    /// The font map's encodings by TFM name, read when the first page is
+    /// shipped, and the fonts and encoding files pdfTeX has announced since.
+    pub map_encodings: Option<HashMap<String, String>>,
+    pub fonts_shipped: std::collections::HashSet<u16>,
+    pub encodings_shipped: std::collections::HashSet<String>,
     /// SyncTeX records, when asked for (`--synctex`).
     pub synctex: Option<crate::synctex::SyncTex>,
     /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
@@ -381,6 +386,9 @@ impl Engine {
             first_count: 0,
             sources: vec![std::path::PathBuf::new()],
             synctex: None,
+            map_encodings: None,
+            fonts_shipped: Default::default(),
+            encodings_shipped: Default::default(),
             file_cache: HashMap::new(),
         };
         e.cs_names = Vec::with_capacity(4096);
