@@ -104,6 +104,42 @@ impl Index {
     }
 }
 
+/// Whether TeX may read a file it was asked for by this name (`openin_any`, default `a`).
+pub fn in_name_ok(name: &str) -> bool {
+    name_ok(name, &std::env::var("openin_any").unwrap_or_default(), "a")
+}
+
+/// Whether TeX may write a file of this name (`openout_any`, default `p`).
+pub fn out_name_ok(name: &str) -> bool {
+    name_ok(name, &std::env::var("openout_any").unwrap_or_default(), "p")
+}
+
+/// kpathsea's check of a file name (`kpathsea_name_ok`), with TeX Live's
+/// settings: `a` allows any name; `r` refuses dot files other than `.tex`;
+/// `p` (paranoid) also refuses absolute names outside `TEXMFOUTPUT` and
+/// names that go up a directory with `..`.
+pub fn name_ok(name: &str, choice: &str, default: &str) -> bool {
+    let choice = if choice.is_empty() { default } else { choice };
+    if matches!(choice.as_bytes()[0], b'a' | b'y' | b'1') {
+        return true;
+    }
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if base.is_empty() || base.starts_with('.') && base != ".tex" {
+        return false;
+    }
+    if matches!(choice.as_bytes()[0], b'r' | b'n' | b'0') {
+        return true;
+    }
+    if Path::new(name).is_absolute() {
+        let out = std::env::var("TEXMFOUTPUT").unwrap_or_default();
+        let out = out.trim_end_matches('/');
+        if out.is_empty() || !name.strip_prefix(out).is_some_and(|rest| rest.starts_with('/')) {
+            return false;
+        }
+    }
+    !name.split('/').any(|part| part == "..")
+}
+
 #[derive(Default, Clone)]
 pub struct FileFinder {
     pub cwd: PathBuf,
@@ -151,8 +187,9 @@ impl FileFinder {
 
     /// Finds `name`, trying `name` then `name + ext` (when `name` has no extension).
     /// `subdir_hint` prefers paths containing that component (e.g. "fonts/tfm").
+    /// A name that `openin_any` refuses (see `name_ok`) is not found.
     pub fn find(&self, name: &str, ext: &str, subdir_hint: &str) -> Option<PathBuf> {
-        let r = self.find_inner(name, ext, subdir_hint);
+        let r = if in_name_ok(name) { self.find_inner(name, ext, subdir_hint) } else { None };
         if let Some(log) = self.probes.borrow_mut().as_mut() {
             match &r {
                 Some(p) => log.push((p.clone(), true)),
@@ -291,4 +328,23 @@ fn discover_roots() -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_ok;
+
+    #[test]
+    fn name_checks_follow_kpathsea() {
+        assert!(name_ok("/etc/passwd", "a", "p"));
+        assert!(name_ok("../x.tex", "", "a"));
+        assert!(!name_ok(".bashrc", "r", "a"));
+        assert!(name_ok("sub/.tex", "r", "a"));
+        assert!(name_ok("chapters/one.aux", "p", "a"));
+        assert!(!name_ok("/etc/passwd", "p", "a"));
+        assert!(!name_ok("../x.tex", "", "p"));
+        assert!(!name_ok("a/../../x.tex", "p", "a"));
+        assert!(!name_ok("dir/.ssh", "p", "a"));
+        assert!(name_ok("a..b.tex", "p", "a"));
+    }
 }

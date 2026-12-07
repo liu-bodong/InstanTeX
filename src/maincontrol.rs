@@ -1400,7 +1400,7 @@ impl Engine {
         let (t, _) = self.scan_toks(false, true);
         let s = self.capture(|e| e.token_show(&t));
         if c == 0 {
-            if self.term_offset + s.len() > crate::engine::MAX_PRINT_LINE - 2 {
+            if self.term_offset + s.len() > self.max_print_line - 2 {
                 self.print_ln();
             } else if self.term_offset > 0 || self.file_offset > 0 {
                 self.print_char(b' ');
@@ -1670,6 +1670,15 @@ impl Engine {
                 let mut n = name.clone();
                 if !n.contains(&b'.') {
                     n.extend_from_slice(b".tex");
+                }
+                // TeX Live's open_out_name_ok: a refused name ends the job in nonstop mode.
+                if !crate::files::out_name_ok(&String::from_utf8_lossy(&n)) {
+                    self.print_err("I can't write on file `");
+                    self.print_bytes(&n);
+                    self.print("'.");
+                    self.print_nl("Please type another output file name");
+                    self.fatal_error("*** (job aborted, file error in nonstop mode)");
+                    return;
                 }
                 // TeX Live's log_openout
                 let old = self.selector;

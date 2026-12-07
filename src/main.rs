@@ -3,13 +3,14 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 fn usage() -> ! {
-    eprintln!("usage: instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] FILE[.tex]");
+    eprintln!("usage: instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] FILE[.tex]");
     eprintln!("  Typesets FILE with plain TeX (loaded from plain.tex unless --ini) and writes FILE.pdf and FILE.log.");
     eprintln!("  --etex enters e-TeX extended mode with pdfTeX's primitives, as `pdftex -etex` does.");
     eprintln!("  --fmt NAME (or a first line `&NAME ...`) starts from the format NAME.fmt, made by \\dump in --ini mode.");
     eprintln!("  --latex runs LaTeX, building the pdflatex format into the cache on first use.");
     eprintln!("  --watch typesets again whenever an input file changes (and reruns for cross-references).");
     eprintln!("  --no-cache does not use or save preamble snapshots.");
+    eprintln!("  --file-line-error starts error messages with file:line: instead of !, as TeX Live's -file-line-error does.");
     std::process::exit(2);
 }
 
@@ -24,6 +25,7 @@ struct Opts {
     file: String,
     use_cache: bool,
     watch: bool,
+    file_line_error: bool,
 }
 
 /// What a run leaves behind for `--watch`.
@@ -45,7 +47,7 @@ struct Pristine {
 }
 
 fn main() {
-    let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false };
+    let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false, file_line_error: false };
     let mut file: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -59,6 +61,7 @@ fn main() {
             "--no-cache" => o.use_cache = false,
             "--watch" | "-w" => o.watch = true,
             "--quiet" | "-q" => o.quiet = true,
+            "--file-line-error" | "-file-line-error" => o.file_line_error = true,
             "-h" | "--help" => usage(),
             _ if file.is_none() => file = Some(a),
             _ => usage(),
@@ -244,6 +247,7 @@ fn compile(o: &Opts, pristine: &mut Option<Pristine>) -> Outcome {
     if timing {
         eprintln!("start {:?}", t0.elapsed());
     }
+    e.file_line_error = o.file_line_error;
     e.main_control();
     if timing {
         eprintln!("typeset {:?}", t0.elapsed());

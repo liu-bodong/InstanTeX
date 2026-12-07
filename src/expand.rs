@@ -810,7 +810,7 @@ impl Engine {
         } else {
             path.display().to_string()
         };
-        if self.term_offset + shown.len() > crate::engine::MAX_PRINT_LINE - 2 {
+        if self.term_offset + shown.len() > self.max_print_line - 2 {
             self.print_ln();
         } else if self.term_offset > 0 || self.file_offset > 0 {
             self.print_char(b' ');
