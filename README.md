@@ -15,7 +15,7 @@ What works today:
 - `\write`, `\openout`, `\message`, `\show*`, `\tracingparagraphs`, `\tracingpages` and TeX's error messages with context
 - math mode: all of TeX's appendix G (fractions, radicals, accents, limits, sub/superscripts, `\left`/`\right`, `\mathchoice`, displays with `\eqno`/`\leqno`), so plain's `\matrix`, `\pmatrix`, `\cases` and `\eqalignno` work
 - alignments: `\halign` and `\valign` with spans, `\omit`, `\noalign`, periodic preambles and display alignments
-- a PDF writer that embeds Type 1 fonts (via `pdftex.map`) and renders pages in parallel
+- a PDF writer that embeds subset Type 1 fonts (via `pdftex.map`) and METAFONT-only fonts as Type 3 bitmaps (from PK files, made with `mktexpk` when missing), writes object streams, and renders pages in parallel; LaTeX documents come out slightly smaller than `pdflatex`'s
 - e-TeX's extended mode (`--etex`): `\numexpr` and friends, `\protected`, `\unless`, `\ifdefined`/`\ifcsname`, `\scantokens`/`\everyeof`, `\readline`, `\middle`, `\marks` classes, registers up to 32767, `\interlinepenalties` and the other penalty arrays, `\lastlinefit`, `\pagediscards`/`\splitdiscards`, `\showgroups`/`\showtokens`/`\showifs` and `\tracinggroups`/`\tracingifs`/`\tracingassigns`
 - pdfTeX's primitives: `\pdfliteral`, `\pdfcolorstack`, `\pdfobj`, `\pdfxform`, `\pdfximage` (PNG and JPEG), `\pdfannot`, links, `\pdfdest`, `\pdfoutline`, `\pdfinfo`/`\pdfcatalog`, `\pdfstrcmp`, `\pdfmdfivesum`, random numbers, `\pdfprimitive`, `\letterspacefont` and the per-character font codes
 - LaTeX: `latex.ltx` loads with a log identical to pdfTeX's, and simple articles (sections, `amsmath`, lists, tables, cross references) typeset with logs identical to `pdflatex`'s
@@ -25,7 +25,7 @@ What works today:
 
 Not done yet:
 
-- font re-encoding (`.enc`), font subsetting, PK bitmap fonts, PDF image inclusion
+- font re-encoding (`.enc`), PDF image inclusion
 - TeX--XeT (`\beginL` and friends), `\savinghyphcodes` and `\pdfshellescape`
 
 ## Correctness

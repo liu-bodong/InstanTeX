@@ -2,6 +2,8 @@
 # Typesets LaTeX documents with pdflatex and with InstanTeX (from its own
 # pdflatex format, built into a temporary cache) and compares the logs,
 # ignoring the banner, pdfTeX's font map line and the closing statistics.
+# With poppler's pdffonts installed, it also checks that every font is
+# embedded and that the PDF is no more than 10% larger than pdflatex's.
 #   tests/latex/doc.sh [N]   shows the first N lines of a mismatch
 here=$(cd "$(dirname "$0")" && pwd)
 bin=${INSTANTEX:-$here/../../target/release/instantex}
@@ -23,6 +25,15 @@ for doc in hello bench; do
     echo "PASS latex $doc ($(wc -l < "$work/$doc/a.txt") log lines)"
   else
     echo "FAIL latex $doc ($work/$doc)"; head -"${1:-40}" "$work/$doc/d.txt"; fail=1
+  fi
+  if command -v pdffonts >/dev/null; then
+    missing=$(pdffonts "$work/$doc/$doc.pdf" | awk 'NR>2 && $(NF-4)!="yes"')
+    a=$(wc -c < "$work/$doc/ref/$doc.pdf"); b=$(wc -c < "$work/$doc/$doc.pdf")
+    if [ -n "$missing" ] || [ $((b * 10)) -gt $((a * 11)) ]; then
+      echo "FAIL latex $doc PDF ($b bytes, pdflatex $a)"; echo "$missing"; fail=1
+    else
+      echo "PASS latex $doc PDF ($b bytes, pdflatex $a)"
+    fi
   fi
 done
 [ $fail = 0 ] && rm -rf "$work"
