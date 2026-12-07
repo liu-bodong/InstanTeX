@@ -1025,6 +1025,7 @@ impl Engine {
             };
             let pdf_out = pdf_page.is_some() && self.eq.int[int::PDF_OUTPUT] > 0;
             self.run_whatsits(&mut p, hoff, voff, ph, pdf_out);
+            self.run_form_whatsits(pdf_out);
             let mut page_group = false;
             for (name, group) in std::mem::take(&mut self.pdf.image_notes) {
                 self.print(" <");
@@ -1119,6 +1120,28 @@ impl Engine {
                     self.print_char(b'{');
                     self.print(&path.display().to_string());
                     self.print_char(b'}');
+                }
+            }
+        }
+    }
+
+    /// Resolves the whatsits of the forms first used on the page just shipped,
+    /// and of forms they use in turn, after the page, as pdfTeX ships them.
+    fn run_form_whatsits(&mut self, pdf_out: bool) {
+        while !self.pdf.forms_pending.is_empty() {
+            for n in std::mem::take(&mut self.pdf.forms_pending) {
+                let Some(crate::pdfext::PdfObj::XForm { b, height, depth, .. }) = self.pdf.objs.get_mut(&n) else { continue };
+                let mut bx = std::mem::replace(b, Box::new(Node::Penalty(0)));
+                let h = *height + *depth;
+                for cs in &mut self.pdf.color_stacks {
+                    cs.form_stack.clear();
+                    cs.form_current = cs.form_init.clone();
+                }
+                self.pdf.form_mode = true;
+                self.run_whatsits(&mut bx, 0, 0, h, pdf_out);
+                self.pdf.form_mode = false;
+                if let Some(crate::pdfext::PdfObj::XForm { b, .. }) = self.pdf.objs.get_mut(&n) {
+                    *b = bx;
                 }
             }
         }
