@@ -45,6 +45,8 @@ fn num(out: &mut String, x: f64) {
 struct MapEntry {
     ps_name: String,
     pfb: Option<String>,
+    /// Re-encoded (`.enc`) or transformed (SlantFont, ExtendFont): not embedded yet.
+    special: bool,
 }
 
 /// Where pdfTeX's font map is.
@@ -86,7 +88,7 @@ fn load_map(finder: &FileFinder) -> HashMap<String, MapEntry> {
             // Re-encoded or transformed fonts are not embedded yet (but they
             // are not METAFONT fonts either).
             let pfb = if has_special { None } else { pfb };
-            m.entry(tfm.to_string()).or_insert(MapEntry { ps_name: ps, pfb });
+            m.entry(tfm.to_string()).or_insert(MapEntry { ps_name: ps, pfb, special: has_special });
         }
     }
     m
@@ -1062,7 +1064,10 @@ fn has(s: &[u8], key: &str) -> bool {
 }
 
 /// Writes all shipped pages as a PDF document.
-pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> Vec<u8> {
+/// Writes the PDF. Also returns a warning for each font it could not embed,
+/// so that the log says the PDF does not look as it should.
+pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> (Vec<u8>, Vec<String>) {
+    let mut warnings = Vec::new();
     let st = doc.pdf;
     let compress = doc.compress;
     let mut w = Writer { buf: Vec::new(), offsets: vec![0; st.obj_count.max(0) as usize], z: None, pending: compress.then(Vec::new), in_stream: Vec::new() };
@@ -1156,6 +1161,13 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
                 write_type3(&mut w, font_ids[f], font, &glyphs, &used[f], dpi, compress);
                 continue;
             }
+            warnings.push(if finder.find(&name, ".vf", "fonts/vf").is_some() {
+                format!("font {name} is a virtual font: virtual fonts are not supported yet")
+            } else {
+                format!("font {name} could not be found or embedded")
+            });
+        } else if entry.is_some_and(|e| e.special) {
+            warnings.push(format!("font {name} is re-encoded or transformed: such fonts are not supported yet"));
         }
         if let Some(pfb) = entry.and_then(|e| e.pfb.clone()) {
             let cached = if let Some(c) = file_cache.get(&pfb) {
@@ -1476,7 +1488,9 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
         w.buf.extend_from_slice(b"trailer\n<< ");
         w.buf.extend_from_slice(tr.as_bytes());
     }
-    w.buf
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|warning| seen.insert(warning.clone()));
+    (w.buf, warnings)
 }
 
 fn write_image(w: &mut Writer, id: usize, im: &crate::image::Image) {

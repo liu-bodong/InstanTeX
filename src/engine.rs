@@ -20,6 +20,7 @@ pub const LOG_ONLY: u8 = 18;
 pub const TERM_AND_LOG: u8 = 19;
 pub const PSEUDO: u8 = 20;
 pub const NEW_STRING: u8 = 21;
+/// TeX's default `max_print_line`; TeX Live's environment variable of that name overrides it.
 pub const MAX_PRINT_LINE: usize = 79;
 pub const ERROR_LINE: usize = 79;
 pub const HALF_ERROR_LINE: usize = 50;
@@ -149,6 +150,10 @@ pub struct Engine {
     pub log: Vec<u8>,
     pub term: Vec<u8>,
     pub echo_terminal: bool,
+    /// Width at which terminal and log lines wrap (`max_print_line`).
+    pub max_print_line: usize,
+    /// Errors start with `file:line:` instead of `!` (TeX Live's `-file-line-error`).
+    pub file_line_error: bool,
     pub file_offset: usize,
     pub term_offset: usize,
     pub cur_string: Vec<u8>,
@@ -306,6 +311,8 @@ impl Engine {
             log: Vec::new(),
             term: Vec::new(),
             echo_terminal: true,
+            max_print_line: std::env::var("max_print_line").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &usize| n >= 60).unwrap_or(MAX_PRINT_LINE),
+            file_line_error: false,
             file_offset: 0,
             term_offset: 0,
             cur_string: Vec::new(),
@@ -729,10 +736,10 @@ impl Engine {
                 self.log.push(c);
                 self.term_offset += 1;
                 self.file_offset += 1;
-                if self.term_offset == MAX_PRINT_LINE {
+                if self.term_offset == self.max_print_line {
                     self.term_ln();
                 }
-                if self.file_offset == MAX_PRINT_LINE {
+                if self.file_offset == self.max_print_line {
                     self.log.push(b'\n');
                     self.file_offset = 0;
                 }
@@ -740,7 +747,7 @@ impl Engine {
             LOG_ONLY => {
                 self.log.push(c);
                 self.file_offset += 1;
-                if self.file_offset == MAX_PRINT_LINE {
+                if self.file_offset == self.max_print_line {
                     self.log.push(b'\n');
                     self.file_offset = 0;
                 }
@@ -748,7 +755,7 @@ impl Engine {
             TERM_ONLY => {
                 self.term.push(c);
                 self.term_offset += 1;
-                if self.term_offset == MAX_PRINT_LINE {
+                if self.term_offset == self.max_print_line {
                     self.term_ln();
                 }
             }
@@ -1031,8 +1038,27 @@ impl Engine {
     // ------------------------------------------------------------------
     // Errors
 
+    /// TeX's `print_err`, with TeX Live's `print_file_line` under `file_line_error`:
+    /// the innermost input file and its line, or `! ` when no file is being read.
     pub fn print_err(&mut self, s: &str) {
-        self.print_nl("! ");
+        let at = if self.file_line_error {
+            self.input.iter().rev().find_map(|l| match l {
+                InputLevel::File(f) if !f.terminal && f.read.is_none() && f.pseudo.is_none() => Some((f.name.clone(), f.line)),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        match at {
+            Some((name, line)) => {
+                self.print_nl("");
+                self.print(&name);
+                self.print(":");
+                self.print_int(line as i64);
+                self.print(": ");
+            }
+            None => self.print_nl("! "),
+        }
         self.print(s);
     }
 

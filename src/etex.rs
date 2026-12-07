@@ -1085,7 +1085,7 @@ impl Engine {
         }
         let traced = self.eq.int[int::TRACING_SCAN_TOKENS] > 0;
         if traced {
-            if self.term_offset > crate::engine::MAX_PRINT_LINE - 3 {
+            if self.term_offset > self.max_print_line - 3 {
                 self.print_ln();
             } else if self.term_offset > 0 || self.file_offset > 0 {
                 self.print_char(b' ');
@@ -1115,9 +1115,15 @@ impl Engine {
         self.capture(|e| e.show_token_list(t, usize::MAX / 2))
     }
 
+    /// The file a pdfTeX primitive names (`\pdffilesize` and friends), looked up
+    /// as pdfTeX does with `kpse_find_tex`, without
+    /// the quotes that may surround parts of the name, as TeX Live's `makecfilename` does
+    /// (expl3's `\file_full_name:n`, used by LaTeX's `\IfFileExists`, quotes names).
     fn find_file_bytes(&self, name: &[u8]) -> Option<std::path::PathBuf> {
-        let n = String::from_utf8_lossy(name).into_owned();
-        self.finder.find(&n, "", "")
+        let n: Vec<u8> = name.iter().copied().filter(|&b| b != b'"').collect();
+        let n = String::from_utf8_lossy(&n).into_owned();
+        // Found like an \input file (kpathsea's tex format): `name.tex` first.
+        self.finder.find(&n, ".tex", "tex/")
     }
 
     pub(crate) fn conv_toks_etex(&mut self, c: u32) {
