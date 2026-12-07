@@ -22,6 +22,7 @@ What works today:
 - format files: `\dump` in `--ini` mode, `--fmt NAME` or a first line `&NAME`, and `--latex`, which builds the pdflatex format into a cache the first time
 - preamble snapshots: the state right after `\begin{document}` is saved, so the next run with the same preamble starts from there (invalidated when the preamble, any file it read, the format or the binary changes)
 - `--watch`: keeps the engine in memory, typesets again when an input changes, and reruns for cross references
+- `--serve`: a long-running engine for editors. It copies its state after every page (and every 20 ms between pages), so a run after an edit resumes from the last copy before the edit, and it writes a preview PDF as soon as the pages with the edit are typeset, before the run ends (see below)
 - `\write18` as pdflatex runs it by default (restricted: only TeX Live's `shell_escape_commands`, without a shell), so `.eps` figures are converted by `repstopdf`
 - `--synctex`: writes `FILE.synctex.gz` in pdfTeX's format, for the `synctex` tool and PDF viewers
 - `--file-line-error` (errors start with `file:line:`, as with TeX Live's `-file-line-error`) and the `max_print_line` environment variable (wrap width of the log and terminal)
@@ -85,10 +86,18 @@ LaTeX, median wall time against `pdflatex` (TeX Live 2023, pdfTeX 1.40.25) on th
 ## Usage
 
 ```sh
-instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] [--synctex] FILE
+instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch | --serve] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] [--synctex] FILE
 ```
 
-`instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs, the file index and the font-map index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
+`instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save.
+
+`instantex --latex --synctex --serve paper.tex` typesets once for each `compile` line on standard input and answers with one JSON object per line on standard output:
+
+- `{"event":"preview","pages":N,"hashes":[...],"ms":T}`: the pages with the edit are typeset (found by their SyncTeX lines, so use `--synctex`), and `paper.preview.pdf` holds the N pages so far; the run goes on
+- `{"event":"done","code":C,"pages":N,"hashes":[...],"ms":T,"resumed":K}`: the run wrote `paper.pdf`, the log and the other outputs exactly as a run without `--serve` would, after resuming from a copy taken after page K
+- `{"event":"aborted","ms":T}`: a line arrived during the run, which stopped without writing its outputs (only once its preview, if one was due, was out)
+
+`hashes` has one hash per page of how the page looks, so a viewer can redraw only the pages that changed. On `tests/latex/bench.tex` (19 pages), an edit shows in the preview about 30 ms after `compile`, wherever it is, and the run ends 45 to 130 ms after it (copying and the preview cost a run that starts near the beginning more than the 81 ms of a one-shot run). On MyLeaf's 7-page ICML 2027 example paper, the preview takes 40 to 70 ms and a one-shot run about 215 ms. The copies take about 15 MB each; the engine keeps 16 of them, spread over the document. `tests/latex/serve.sh` checks that the outputs equal a one-shot run's. Formats, snapshots, font programs, the file index and the font-map index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
 
 This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
 

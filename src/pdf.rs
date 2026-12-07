@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 const SP_PER_BP: f64 = 65536.0 * 72.27 / 72.0;
 pub const ONE_INCH: Scaled = 4736287;
@@ -1749,7 +1750,7 @@ fn render_page(pg: &ShippedPage, fonts: &[Font], share: &[usize], doc: &DocInfo)
     (c.into_bytes(), r)
 }
 
-struct Shared<'a>(&'a [ShippedPage]);
+struct Shared<'a>(&'a [Rc<ShippedPage>]);
 // SAFETY: the page trees contain `Rc` token lists (marks, \special, \write). The
 // back end only reads through shared references and never clones or drops an `Rc`,
 // and the owning thread is blocked in `thread::scope` while the workers run, so no
@@ -1759,10 +1760,10 @@ struct SharedDoc<'a, 'b>(&'a DocInfo<'b>);
 // SAFETY: as above; the document state is only read.
 unsafe impl Sync for SharedDoc<'_, '_> {}
 
-fn render_pages(pages: &[ShippedPage], fonts: &[Font], share: &[usize], doc: &DocInfo) -> Vec<(Vec<u8>, Rendered)> {
+fn render_pages(pages: &[Rc<ShippedPage>], fonts: &[Font], share: &[usize], doc: &DocInfo) -> Vec<(Vec<u8>, Rendered)> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
     let compress = doc.compress;
-    let work = |chunk: &[ShippedPage], doc: &DocInfo| -> Vec<(Vec<u8>, Rendered)> {
+    let work = |chunk: &[Rc<ShippedPage>], doc: &DocInfo| -> Vec<(Vec<u8>, Rendered)> {
         let mut c = flate2::Compress::new(flate2::Compression::default(), true);
         chunk
             .iter()
@@ -1805,10 +1806,13 @@ pub struct PdfResult {
     /// A warning for each font that could not be embedded, so that the log says
     /// the PDF does not look as it should, and pdfTeX's warnings from the end of the run.
     pub warnings: Vec<String>,
+    /// `ShippedPage::appearance` of each page, so a viewer can redraw only
+    /// the pages that changed.
+    pub page_hashes: Vec<u64>,
 }
 
 /// Writes all shipped pages as a PDF document.
-pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> PdfResult {
+pub fn write_pdf(pages: &[Rc<ShippedPage>], fonts: &[Font], finder: &FileFinder, doc: &DocInfo) -> PdfResult {
     let mut warnings = Vec::new();
     let mut files = Vec::new();
     // Virtual fonts bring the real fonts they draw with.
@@ -1843,6 +1847,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     let mut width_font: HashMap<usize, usize> = HashMap::new();
     let mut used = vec![CharSet::default(); fonts.len()];
     let mut page_ids = Vec::new();
+    let mut page_hashes = Vec::with_capacity(pages.len());
     let mut all_beads = Vec::new();
     let mut all_dests: Vec<(i32, String)> = Vec::new();
     for (pg, (data, r)) in pages.iter().zip(rendered) {
@@ -1853,6 +1858,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
             width_font.entry(k).or_insert(f);
         }
         let (pw, ph) = page_size(pg);
+        page_hashes.push(pg.appearance());
         let cid = w.alloc();
         w.raw_stream(cid, "", &data, compress);
         let pid = match &pg.pdf {
@@ -2381,7 +2387,7 @@ pub fn write_pdf(pages: &[ShippedPage], fonts: &[Font], finder: &FileFinder, doc
     // pdfTeX writes fonts in the order of their names.
     files.sort();
     let files = files.into_iter().map(|(_, f)| f).collect();
-    PdfResult { data: w.buf, files, warnings }
+    PdfResult { data: w.buf, files, warnings, page_hashes }
 }
 
 /// Objects already copied from included PDF files: (file, object) to id.

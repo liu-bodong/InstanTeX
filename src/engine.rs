@@ -190,7 +190,8 @@ pub struct Engine {
     pub macro_counts: Option<crate::fxhash::FxHashMap<u32, u64>>,
     // --- output
     pub finder: FileFinder,
-    pub shipped: Vec<crate::page::ShippedPage>,
+    /// Pages shipped out so far, shared with the page checkpoints of `serve.rs`.
+    pub shipped: Vec<Rc<crate::page::ShippedPage>>,
     pub total_pages: i32,
     pub max_push: i32,
     pub jobname_set: bool,
@@ -256,6 +257,22 @@ pub struct Engine {
     pub synctex: Option<crate::synctex::SyncTex>,
     /// Cache of file contents, so repeated runs (and \input of the same file) skip the disk.
     pub file_cache: HashMap<std::path::PathBuf, Rc<[u8]>>,
+    /// Files this run wrote over (such as the `.aux` file at `\end{document}`),
+    /// with what it had read from each before (None: it had not read it).
+    /// What the run did before the write depends on that content, not on
+    /// what `file_cache` holds after.
+    pub overwritten: HashMap<std::path::PathBuf, Option<Rc<[u8]>>>,
+    /// When set, `main_control` returns, with `paused` set, at the first
+    /// command after each page is shipped out and after this much time
+    /// without a page, so the caller can copy the engine; calling
+    /// `main_control` again continues the run.
+    pub pausing: Option<std::time::Duration>,
+    pub paused: bool,
+    /// Pages shipped when `main_control` last paused, and when.
+    pub paused_pages: usize,
+    pub paused_at: std::time::Instant,
+    /// Commands since the clock was last read for `pausing`.
+    pub pause_ticks: u32,
 }
 
 impl Engine {
@@ -394,6 +411,12 @@ impl Engine {
             fonts_shipped: Default::default(),
             encodings_shipped: Default::default(),
             file_cache: HashMap::new(),
+            overwritten: HashMap::new(),
+            pausing: None,
+            paused: false,
+            paused_pages: 0,
+            paused_at: std::time::Instant::now(),
+            pause_ticks: 0,
         };
         e.cs_names = Vec::with_capacity(4096);
         e.cs_names.push(Vec::new()); // id 0: not a control sequence

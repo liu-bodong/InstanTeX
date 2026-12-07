@@ -68,6 +68,65 @@ pub struct ShippedPage {
     pub v_offset: Scaled,
     /// pdfTeX page data, resolved at shipping time.
     pub pdf: Option<Box<PdfPage>>,
+    /// `appearance()`, once computed.
+    pub appearance: std::cell::OnceCell<u64>,
+}
+
+impl ShippedPage {
+    /// A hash of how the page looks: its boxes, glyphs, rules, glue and
+    /// whatsits, size and offsets, but not where in the source they were
+    /// made (SyncTeX tags), so that a page after an inserted line keeps its
+    /// hash.
+    pub fn appearance(&self) -> u64 {
+        *self.appearance.get_or_init(|| {
+            use std::fmt::Write as _;
+            use std::hash::Hasher as _;
+            let mut w = HashWriter(crate::fxhash::FxHasher::default());
+            let _ = write!(w, "{} {} {} {} {:?}", self.page_width, self.page_height, self.h_offset, self.v_offset, self.pdf);
+            hash_nodes(std::slice::from_ref(&*self.b), &mut w);
+            w.0.finish()
+        })
+    }
+}
+
+struct HashWriter(crate::fxhash::FxHasher);
+
+impl std::fmt::Write for HashWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        std::hash::Hasher::write(&mut self.0, s.as_bytes());
+        Ok(())
+    }
+}
+
+fn hash_nodes(list: &[Node], w: &mut HashWriter) {
+    use std::fmt::Write as _;
+    for n in list {
+        let _ = match n {
+            Node::HList(b) | Node::VList(b) => {
+                let kind = if matches!(n, Node::HList(_)) { 'h' } else { 'v' };
+                let _ = write!(w, "{kind}{} {} {} {} {} {} {} {}[", b.width, b.height, b.depth, b.shift, b.glue_order, b.glue_sign, b.glue_set.to_bits(), b.lr);
+                hash_nodes(&b.list, w);
+                w.write_str("]")
+            }
+            Node::Glue { glue, subtype, leader, .. } => {
+                let _ = write!(w, "g{glue:?} {subtype}[");
+                if let Some(l) = leader {
+                    hash_nodes(std::slice::from_ref(&**l), w);
+                }
+                w.write_str("]")
+            }
+            Node::Kern { width, subtype, .. } => write!(w, "k{width} {subtype};"),
+            Node::Math { subtype, width, .. } => write!(w, "m{subtype} {width};"),
+            Node::Disc { pre, post, replace } => {
+                let _ = write!(w, "d{replace}[");
+                hash_nodes(pre, w);
+                let _ = w.write_str("|");
+                hash_nodes(post, w);
+                w.write_str("]")
+            }
+            other => write!(w, "{other:?};"),
+        };
+    }
 }
 
 /// What pdfTeX adds to a page: colour stack literals at its start, and the
@@ -1054,7 +1113,7 @@ impl Engine {
                 st.sheet(self.total_pages as usize + 1, &p, hoff, voff, &self.fonts);
                 self.synctex = Some(st);
             }
-            self.shipped.push(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page });
+            self.shipped.push(std::rc::Rc::new(ShippedPage { b: Box::new(p), page_width: pw, page_height: ph, h_offset: hoff, v_offset: voff, pdf: pdf_page, appearance: Default::default() }));
             self.total_pages += 1;
         }
         if self.eq.int[int::TRACING_OUTPUT] <= 0 {
