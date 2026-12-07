@@ -954,7 +954,7 @@ impl Engine {
             self.print_ln();
             self.print("Completed box being shipped out");
         }
-        if self.term_offset > crate::engine::MAX_PRINT_LINE as usize - 9 {
+        if self.term_offset > self.max_print_line - 9 {
             self.print_ln();
         } else if self.term_offset > 0 || self.file_offset > 0 {
             self.print_char(b' ');

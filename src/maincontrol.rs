@@ -1400,7 +1400,7 @@ impl Engine {
         let (t, _) = self.scan_toks(false, true);
         let s = self.capture(|e| e.token_show(&t));
         if c == 0 {
-            if self.term_offset + s.len() > crate::engine::MAX_PRINT_LINE - 2 {
+            if self.term_offset + s.len() > self.max_print_line - 2 {
                 self.print_ln();
             } else if self.term_offset > 0 || self.file_offset > 0 {
                 self.print_char(b' ');

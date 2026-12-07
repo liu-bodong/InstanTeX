@@ -22,6 +22,7 @@ What works today:
 - format files: `\dump` in `--ini` mode, `--fmt NAME` or a first line `&NAME`, and `--latex`, which builds the pdflatex format into a cache the first time
 - preamble snapshots: the state right after `\begin{document}` is saved, so the next run with the same preamble starts from there (invalidated when the preamble, any file it read, the format or the binary changes)
 - `--watch`: keeps the engine in memory, typesets again when an input changes, and reruns for cross references
+- `--file-line-error` (errors start with `file:line:`, as with TeX Live's `-file-line-error`) and the `max_print_line` environment variable (wrap width of the log and terminal)
 - file access as in TeX Live: `openout_any` (default `p`: no absolute paths outside `TEXMFOUTPUT`, no `..`, no dot files) and `openin_any` (default `a`) limit the files a document may write and read
 
 Not done yet:
@@ -78,7 +79,7 @@ LaTeX, median wall time against `pdflatex` (TeX Live 2023, pdfTeX 1.40.25) on th
 ## Usage
 
 ```sh
-instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] FILE
+instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch] [--no-pdf] [--no-cache] [--quiet] [--file-line-error] FILE
 ```
 
 `instantex --latex paper.tex` runs LaTeX; `instantex --latex --watch paper.tex` typesets again on every save. Formats, snapshots, font programs and the file index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.

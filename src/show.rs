@@ -71,7 +71,7 @@ impl Engine {
 
     fn print_mark(&mut self, t: &[crate::token::Token]) {
         self.print_char(b'{');
-        self.show_token_list(t, crate::engine::MAX_PRINT_LINE - 10);
+        self.show_token_list(t, self.max_print_line - 10);
         self.print_char(b'}');
     }
 
@@ -81,7 +81,7 @@ impl Engine {
             PdfData::Toks(t) => self.print_mark(t),
             PdfData::Str(s) => {
                 self.print_char(b'{');
-                let lim = crate::engine::MAX_PRINT_LINE - 10;
+                let lim = self.max_print_line - 10;
                 if s.len() > lim {
                     self.print_bytes(&s[..lim]);
                     self.print_esc("ETC.");
