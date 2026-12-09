@@ -99,7 +99,7 @@ instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch | --
 
 `hashes` has one hash per page of how the page looks, so a viewer can redraw only the pages that changed. On `tests/latex/bench.tex` (19 pages), an edit shows in the preview about 30 ms after `compile`, wherever it is, and the run ends 45 to 130 ms after it (copying and the preview cost a run that starts near the beginning more than the 81 ms of a one-shot run). On MyLeaf's 7-page ICML 2027 example paper, the preview takes 40 to 70 ms and a one-shot run about 215 ms. The copies take about 15 MB each; the engine keeps 16 of them, spread over the document. `tests/latex/serve.sh` checks that the outputs equal a one-shot run's. Formats, snapshots, font programs, the file index and the font-map index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
 
-This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
+This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation, in the same trees and order as kpathsea: its `ls-R` databases, and on disk in the trees kpathsea searches without one, such as `TEXMFHOME` (`~/texmf`, or `~/Library/texmf` on macOS) for your own packages.
 
 ## Layout
 
