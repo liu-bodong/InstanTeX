@@ -94,7 +94,9 @@ pub mod int {
     pub const SAVING_HYPH_CODES: usize = 100;
     pub const IGNORE_PRIMITIVE_ERROR: usize = 101;
     pub const TEXXET_STATE: usize = 102;
-    pub const COUNT: usize = 103;
+    /// web2c's `\synctex`, a primitive in every mode (as in TeX Live's tex and pdftex).
+    pub const SYNCTEX: usize = 103;
+    pub const COUNT: usize = 104;
     pub const NAMES: [&str; COUNT] = [
         "pretolerance", "tolerance", "linepenalty", "hyphenpenalty", "exhyphenpenalty",
         "clubpenalty", "widowpenalty", "displaywidowpenalty", "brokenpenalty", "binoppenalty",
@@ -154,6 +156,7 @@ pub mod int {
         "savinghyphcodes",
         "ignoreprimitiveerror",
         "TeXXeTstate",
+        "synctex",
     ];
 }
 

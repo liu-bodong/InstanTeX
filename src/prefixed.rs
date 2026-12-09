@@ -246,6 +246,10 @@ impl Engine {
                 self.scan_optional_equals();
                 self.scan_int();
                 self.eq_define(Slot::Int(p), Value::Int(self.cur_val), global);
+                // `\synctex=1` in a document turns SyncTeX on, as `-synctex=1` does.
+                if p == crate::eqtb::int::SYNCTEX && self.cur_val != 0 && self.synctex.is_none() {
+                    self.synctex = Some(Default::default());
+                }
             }
             ASSIGN_DIMEN => {
                 let p = self.cur_chr as usize;

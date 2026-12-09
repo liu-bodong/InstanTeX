@@ -307,7 +307,12 @@ fn start(o: &Opts, pristine: &mut Option<Pristine>) -> Result<Run, Outcome> {
     e.file_line_error = o.file_line_error;
     // What web2c's warnings call the program (`kpse_invocation_name`).
     e.invocation_name = if matches!(fmt.as_deref(), Some("pdflatex" | "latex")) { "pdflatex" } else { "pdftex" };
+    // `-synctex=1` sets `\synctex`, as in web2c; a document (or a preamble
+    // snapshot) that set it turns SyncTeX on too.
     if o.synctex {
+        e.eq.int[instantex::eqtb::int::SYNCTEX] = 1;
+    }
+    if e.eq.int[instantex::eqtb::int::SYNCTEX] != 0 && e.synctex.is_none() {
         e.synctex = Some(Default::default());
     }
     Ok(Run { e, t0, ini, etex, first, preamble_key })

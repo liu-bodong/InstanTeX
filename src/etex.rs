@@ -23,7 +23,7 @@ pub fn enter_extended_mode(e: &mut Engine) {
 }
 
 fn init_etex_primitives(e: &mut Engine) {
-    for i in int::TEX_COUNT..int::COUNT {
+    for i in int::TEX_COUNT..int::SYNCTEX {
         e.primitive(int::NAMES[i], ASSIGN_INT, i as u32);
     }
     for i in dimen::TEX_COUNT..dimen::COUNT {

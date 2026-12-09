@@ -11,6 +11,7 @@ pub fn init_primitives(e: &mut Engine) {
     for (i, n) in int::NAMES[..int::TEX_COUNT].iter().enumerate() {
         e.primitive(n, ASSIGN_INT, i as u32);
     }
+    e.primitive("synctex", ASSIGN_INT, int::SYNCTEX as u32);
     for (i, n) in dimen::NAMES[..dimen::TEX_COUNT].iter().enumerate() {
         e.primitive(n, ASSIGN_DIMEN, i as u32);
     }
