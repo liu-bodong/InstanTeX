@@ -973,6 +973,12 @@ impl Engine {
                     }
                 }
                 self.scan_buf.push(self.cur_tok);
+                // A token list longer than TeX's whole main memory: a
+                // definition that keeps doubling, say.
+                if self.scan_buf.len() > crate::engine::capacity::MAIN_MEMORY {
+                    self.overflow("main memory size", crate::engine::capacity::MAIN_MEMORY);
+                    break 'found;
+                }
             }
         }
         self.scanner_status = NORMAL;

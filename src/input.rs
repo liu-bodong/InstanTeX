@@ -110,11 +110,26 @@ impl Engine {
     // ------------------------------------------------------------------
     // Pushing and popping input levels
 
+    /// TeX's check in `push_input` (§321), made where macros, token lists
+    /// and files start: a runaway grows the stack there, and backing up a
+    /// token (the hottest push) stays free of it.
+    #[inline]
+    fn check_input_stack(&mut self) {
+        if self.input.len() > crate::engine::capacity::STACK_SIZE {
+            self.overflow("input stack size", crate::engine::capacity::STACK_SIZE);
+        }
+    }
+
     pub fn begin_token_list(&mut self, list: TokList, kind: u8) {
+        self.check_input_stack();
         self.input.push(InputLevel::Toks { list, pos: 0, kind, param_start: self.param_stack.len(), cs: 0 });
     }
 
     pub fn begin_macro(&mut self, list: TokList, start: usize, param_start: usize, cs: u32) {
+        self.check_input_stack();
+        if param_start > crate::engine::capacity::PARAM_SIZE {
+            self.overflow("parameter stack size", crate::engine::capacity::PARAM_SIZE);
+        }
         self.input.push(InputLevel::Toks { list, pos: start, kind: MACRO, param_start, cs });
     }
 
@@ -212,6 +227,7 @@ impl Engine {
             f.buf.push(elc as u8);
         }
         f.loc = 0;
+        self.check_input_stack();
         self.input.push(InputLevel::File(Box::new(f)));
     }
 

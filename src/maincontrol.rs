@@ -41,6 +41,7 @@ impl Engine {
         }
         let mut fetch = true;
         loop {
+            self.check_heap();
             if self.stop_requested {
                 return;
             }

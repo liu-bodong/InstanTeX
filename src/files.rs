@@ -445,7 +445,7 @@ fn kpse_path_entries(value: &str) -> Vec<(bool, String)> {
     let sep = if cfg!(windows) { ';' } else { ':' };
     value
         .trim()
-        .split(|c| c == ',' || c == sep)
+        .split([',', sep])
         .map(|p| p.trim_matches(|c| c == '{' || c == '}'))
         .filter(|p| !p.is_empty())
         .map(|p| (p.starts_with("!!"), p.trim_start_matches('!').to_string()))

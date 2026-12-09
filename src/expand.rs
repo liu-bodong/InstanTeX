@@ -8,8 +8,20 @@ use crate::token::*;
 use std::rc::Rc;
 
 impl Engine {
-    /// TeX's `expand` (§366).
+    /// TeX's `expand` (§366), with web2c's limit on its nesting.
     pub fn expand(&mut self) {
+        self.expand_depth += 1;
+        if self.expand_depth >= crate::engine::capacity::EXPAND_DEPTH {
+            self.overflow("expansion depth", crate::engine::capacity::EXPAND_DEPTH as usize);
+            self.expand_depth -= 1;
+            return;
+        }
+        self.expand_inner();
+        self.expand_depth -= 1;
+    }
+
+    #[inline(always)]
+    fn expand_inner(&mut self) {
         let cv_backup = self.cur_val;
         let cvl_backup = self.cur_val_level;
         let radix_backup = self.radix;
@@ -359,6 +371,7 @@ impl Engine {
     // Macro calls (§389–§401)
 
     pub fn macro_call(&mut self) {
+        self.check_heap();
         if let Some(m) = self.macro_counts.as_mut() {
             *m.entry(self.cur_cs).or_default() += 1;
         }

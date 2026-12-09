@@ -26,6 +26,7 @@ What works today:
 - `\write18` as pdflatex runs it by default (restricted: only TeX Live's `shell_escape_commands`, without a shell), so `.eps` figures are converted by `repstopdf`
 - `--synctex`: writes `FILE.synctex.gz` in pdfTeX's format, for the `synctex` tool and PDF viewers
 - `--file-line-error` (errors start with `file:line:`, as with TeX Live's `-file-line-error`) and the `max_print_line` environment variable (wrap width of the log and terminal)
+- TeX's capacities as TeX Live sets them (input stack, grouping levels, expansion depth, parameter and save stacks, semantic nest, main memory), so a macro that never stops expanding ends in a fraction of a second with `TeX capacity exceeded`, as with pdflatex, instead of filling memory
 - file access as in TeX Live: `openout_any` (default `p`: no absolute paths outside `TEXMFOUTPUT`, no `..`, no dot files) and `openin_any` (default `a`) limit the files a document may write and read
 
 Not done yet:
@@ -50,6 +51,7 @@ Not done yet:
 | `alignerr` | error recovery in alignments |
 | `errors` | about 60 error paths with TeX's help texts, runaway arguments, `\errmessage`/`\errhelp` |
 | `pageerr` | page builder, `\vsplit` and output routine errors |
+| `capacity-*` | `TeX capacity exceeded` for grouping levels, the input stack and expansion depth |
 | `restores` | `\tracingrestores` for every kind of equivalent |
 
 The `etex-*` tests compare against `pdftex -ini -etex` (with `ETEX=1`, as `tests/golden/run.sh` does): `etex-expr`, `etex-groups`, `etex-ifs`, `etex-scan` (`\scantokens`, `\everyeof`, penalty arrays, font codes), `etex-prim` (`\pdfprimitive`), `etex-middle`, `etex-discards`, `etex-fonts` (`\letterspacefont`, `\pdfcopyfont`), `etex-assigns` (`\tracingassigns`), `etex-lastlinefit` and `etex-pdfrefs` (`\pdffontobjnum`, `\pdfpageref`, `\pdfxformname`, article threads, links and destinations). Every other test also runs in extended mode and must match there too.
