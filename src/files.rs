@@ -1,7 +1,8 @@
 //! Locating TeX input files, fonts and map files.
 //!
 //! Files are looked up first relative to the working directory, then in the
-//! TeX trees listed in the `ls-R` databases (the same databases kpathsea uses).
+//! TeX trees listed in the `ls-R` databases (the same databases kpathsea uses),
+//! after the trees kpathsea searches on disk (such as `TEXMFHOME`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,6 +54,23 @@ impl Index {
         for root in roots {
             load_ls_r(&mut dirs, &mut list, root);
         }
+        Self::from_list(dirs, list)
+    }
+    /// An index of the files on disk under `roots` (trees kpathsea searches
+    /// without `ls-R`, such as `TEXMFHOME`).
+    fn walk(roots: &[PathBuf]) -> Index {
+        let mut dirs = Vec::new();
+        let mut list: Vec<(Box<str>, u32)> = Vec::new();
+        // Only the directories InstanTeX looks in (`tex/`, `fonts/`), so a
+        // large cache elsewhere in `TEXMFVAR` costs nothing.
+        for root in roots {
+            for top in ["tex", "fonts"] {
+                walk_dir(&mut dirs, &mut list, &root.join(top), 0);
+            }
+        }
+        Self::from_list(dirs, list)
+    }
+    fn from_list(dirs: Vec<PathBuf>, mut list: Vec<(Box<str>, u32)>) -> Index {
         list.sort_by(|a, b| a.0.cmp(&b.0)); // stable: tree order within a name
         let mut ix = Index { dirs, entries: Vec::with_capacity(list.len() * 12), names: Vec::new() };
         for (name, dir) in list {
@@ -172,7 +190,7 @@ pub struct FileFinder {
     pub cwd: PathBuf,
     /// The TeX trees and their index, built on first use, so documents that
     /// only read local files never pay for it.
-    index: std::cell::OnceCell<(Vec<PathBuf>, Index)>,
+    index: std::cell::OnceCell<[(Vec<PathBuf>, Index); 2]>,
     /// When recording, every path probed: (path, whether it was found).
     /// A preamble snapshot depends on all of them staying as they were.
     pub probes: std::cell::RefCell<Option<Vec<(PathBuf, bool)>>>,
@@ -185,11 +203,14 @@ impl FileFinder {
         FileFinder { cwd, ..Default::default() }
     }
 
-    fn index(&self) -> &(Vec<PathBuf>, Index) {
+    /// The trees searched on disk (`TEXMFHOME` and the like), then the trees
+    /// with `ls-R` databases, each with its index, in kpathsea's search order.
+    fn index(&self) -> &[(Vec<PathBuf>, Index); 2] {
         self.index.get_or_init(|| {
-            let roots = texmf_roots();
-            let ix = Self::load_index(&roots);
-            (roots, ix)
+            let Trees { disk, ls_r } = texmf_roots();
+            let disk_ix = Index::walk(&disk);
+            let ix = Self::load_index(&ls_r);
+            [(disk, disk_ix), (ls_r, ix)]
         })
     }
 
@@ -265,17 +286,17 @@ impl FileFinder {
         }
         for c in &candidates {
             let base = Path::new(c).file_name()?.to_str()?;
-            let (roots, ix) = self.index();
             // (tree, rank within the tree, path), in kpathsea's search order.
-            let mut found: Vec<(usize, u8, PathBuf)> = ix
-                .lookup(base.as_bytes())
-                .iter()
-                .filter_map(|&d| {
+            let mut found: Vec<(usize, u8, PathBuf)> = Vec::new();
+            let mut first_tree = 0;
+            for (roots, ix) in self.index() {
+                found.extend(ix.lookup(base.as_bytes()).iter().filter_map(|&d| {
                     let dir = &ix.dirs[d as usize];
-                    let (tree, rel) = roots.iter().enumerate().find_map(|(i, r)| Some((i, dir.strip_prefix(r).ok()?)))?;
+                    let (tree, rel) = roots.iter().enumerate().find_map(|(i, r)| Some((first_tree + i, dir.strip_prefix(r).ok()?)))?;
                     search_rank(rel, subdir).map(|rank| (tree, rank, dir.join(base)))
-                })
-                .collect();
+                }));
+                first_tree += roots.len();
+            }
             found.sort_by_key(|(tree, rank, _)| (*tree, *rank)); // stable: tree order within a rank
             if let Some((_, _, p)) = found.into_iter().find(|(_, _, p)| p.is_file()) {
                 return Some(p);
@@ -360,54 +381,93 @@ pub fn cache_base() -> Option<PathBuf> {
 }
 
 fn roots_cache_path() -> Option<PathBuf> {
-    Some(cache_base()?.join("texmf-roots"))
+    Some(cache_base()?.join("texmf-trees"))
 }
 
-/// The TeX trees to search: from $INSTANTEX_TEXMF, a small cache, or kpathsea.
-fn texmf_roots() -> Vec<PathBuf> {
+/// The TeX trees to search, in kpathsea's order.
+#[derive(Default, Debug, PartialEq)]
+struct Trees {
+    /// Trees kpathsea searches on disk (`TEXMF` entries without `!!`, such as
+    /// `TEXMFHOME`, where people put their own packages without running
+    /// `mktexlsr`). They come first in TeX Live's `TEXMF`.
+    disk: Vec<PathBuf>,
+    /// Trees searched through their `ls-R` databases (`TEXMFDBS`).
+    ls_r: Vec<PathBuf>,
+}
+
+/// The TeX trees to search: from $INSTANTEX_TEXMF (`ls-R` trees only), a
+/// small cache, or kpathsea.
+fn texmf_roots() -> Trees {
     if let Ok(v) = std::env::var("INSTANTEX_TEXMF") {
-        return std::env::split_paths(&v).collect();
+        return Trees { disk: Vec::new(), ls_r: std::env::split_paths(&v).collect() };
     }
     let cache = roots_cache_path();
     if let Some(c) = &cache {
         if let Ok(text) = std::fs::read_to_string(c) {
-            let roots: Vec<PathBuf> = text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
-            if !roots.is_empty() && roots.iter().all(|r| r.join("ls-R").is_file()) {
-                return roots;
+            let mut t = Trees::default();
+            for l in text.lines() {
+                match l.split_once(' ') {
+                    Some(("disk", p)) => t.disk.push(PathBuf::from(p)),
+                    Some(("ls-R", p)) => t.ls_r.push(PathBuf::from(p)),
+                    _ => {}
+                }
+            }
+            if !t.ls_r.is_empty() && t.ls_r.iter().all(|r| r.join("ls-R").is_file()) {
+                return t;
             }
         }
     }
-    let roots = discover_roots();
+    let t = discover_roots();
     if let Some(c) = &cache {
         if let Some(dir) = c.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let text: String = roots.iter().map(|r| format!("{}\n", r.display())).collect();
+        let mut text = String::new();
+        for r in &t.disk {
+            text.push_str(&format!("disk {}\n", r.display()));
+        }
+        for r in &t.ls_r {
+            text.push_str(&format!("ls-R {}\n", r.display()));
+        }
         let tmp = c.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, c);
         }
     }
-    roots
+    t
 }
 
-fn discover_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+/// The entries of a kpathsea path value such as `{!!/a,/b}:/c`, with their
+/// `!!` (search only through `ls-R`) marks. Entries are separated by commas
+/// in braces and by the platform's path separator (`;` on Windows, where
+/// `:` belongs to drive letters).
+fn kpse_path_entries(value: &str) -> Vec<(bool, String)> {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    value
+        .trim()
+        .split([',', sep])
+        .map(|p| p.trim_matches(|c| c == '{' || c == '}'))
+        .filter(|p| !p.is_empty())
+        .map(|p| (p.starts_with("!!"), p.trim_start_matches('!').to_string()))
+        .collect()
+}
+
+fn kpse_var(name: &str) -> Option<String> {
+    let out = Command::new("kpsewhich").arg(format!("-var-value={name}")).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn discover_roots() -> Trees {
+    let mut t = Trees::default();
     // Ask kpathsea where the trees are, once.
-    if let Ok(out) = Command::new("kpsewhich").arg("-var-value=TEXMFDBS").output() {
-        let s = String::from_utf8_lossy(&out.stdout);
-        for part in s.trim().split([':', ';']) {
-            let part = part.trim_start_matches('!').trim_start_matches('!');
-            let part = part.trim_matches(|c| c == '{' || c == '}');
-            for p in part.split(',') {
-                let p = p.trim_start_matches('!');
-                if !p.is_empty() && Path::new(p).join("ls-R").is_file() {
-                    roots.push(PathBuf::from(p));
-                }
+    if let Some(s) = kpse_var("TEXMFDBS") {
+        for (_, p) in kpse_path_entries(&s) {
+            if Path::new(&p).join("ls-R").is_file() {
+                t.ls_r.push(PathBuf::from(p));
             }
         }
     }
-    if roots.is_empty() {
+    if t.ls_r.is_empty() {
         for p in [
             "/usr/share/texlive/texmf-dist",
             "/usr/share/texmf",
@@ -417,11 +477,48 @@ fn discover_roots() -> Vec<PathBuf> {
             "/usr/local/texlive/2026/texmf-dist",
         ] {
             if Path::new(p).join("ls-R").is_file() {
-                roots.push(PathBuf::from(p));
+                t.ls_r.push(PathBuf::from(p));
             }
         }
     }
-    roots
+    // The trees kpathsea searches on disk. They are kept even when they do
+    // not exist yet, so a ~/texmf made later is found without clearing the cache.
+    if let Some(s) = kpse_var("TEXMF") {
+        for (ls_r_only, p) in kpse_path_entries(&s) {
+            let p = PathBuf::from(p);
+            if !ls_r_only && !t.ls_r.contains(&p) && !t.disk.contains(&p) {
+                t.disk.push(p);
+            }
+        }
+    }
+    t
+}
+
+/// Lists the files under `dir` into an index, as kpathsea's disk search
+/// sees them (dot directories are skipped, symbolic links followed).
+fn walk_dir(dirs: &mut Vec<PathBuf>, list: &mut Vec<(Box<str>, u32)>, dir: &Path, depth: u32) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut subdirs = Vec::new();
+    let mut id = None;
+    for e in rd.flatten() {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        let path = e.path();
+        if path.is_dir() {
+            if !name.starts_with('.') && depth < 32 {
+                subdirs.push(path);
+            }
+            continue;
+        }
+        let d = *id.get_or_insert_with(|| {
+            dirs.push(dir.to_path_buf());
+            (dirs.len() - 1) as u32
+        });
+        list.push((name.into(), d));
+    }
+    subdirs.sort();
+    for s in subdirs {
+        walk_dir(dirs, list, &s, depth + 1);
+    }
 }
 
 #[cfg(test)]
@@ -513,7 +610,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let finder = FileFinder::new(cwd);
         let roots = vec![root.clone()];
-        let _ = finder.index.set((roots.clone(), Index::build(&roots)));
+        let _ = finder.index.set([(Vec::new(), Index::default()), (roots.clone(), Index::build(&roots))]);
 
         assert_eq!(finder.find("natbib.cfg", ".tex", "tex/"), None);
         assert_eq!(finder.find("only-doc", ".sty", "tex/"), None);
@@ -521,6 +618,45 @@ mod tests {
         assert_eq!(finder.find("f", ".tfm", "fonts/tfm"), Some(root.join("fonts/tfm/x/f.tfm")));
         assert_eq!(finder.find("f", ".tfm", "tex/"), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn home_tree_is_searched_on_disk_before_ls_r_trees() {
+        let base = std::env::temp_dir().join(format!("instantex-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, dist) = (base.join("texmf"), base.join("dist"));
+        std::fs::create_dir_all(home.join("tex/latex/mine")).unwrap();
+        std::fs::create_dir_all(home.join("doc/mine")).unwrap();
+        std::fs::create_dir_all(dist.join("tex/latex/x")).unwrap();
+        std::fs::write(home.join("tex/latex/mine/mine.sty"), "").unwrap();
+        std::fs::write(home.join("tex/latex/mine/both.sty"), "").unwrap();
+        std::fs::write(home.join("doc/mine/doc.sty"), "").unwrap();
+        std::fs::write(dist.join("tex/latex/x/both.sty"), "").unwrap();
+        std::fs::write(dist.join("ls-R"), "% ls-R\n./tex/latex/x:\nboth.sty\n").unwrap();
+        let cwd = base.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let finder = FileFinder::new(cwd);
+        let (disk, ls_r) = (vec![home.clone()], vec![dist.clone()]);
+        let _ = finder.index.set([(disk.clone(), Index::walk(&disk)), (ls_r.clone(), Index::build(&ls_r))]);
+
+        assert_eq!(finder.find("mine", ".sty", "tex/"), Some(home.join("tex/latex/mine/mine.sty")));
+        assert_eq!(finder.find("both", ".sty", "tex/"), Some(home.join("tex/latex/mine/both.sty")));
+        assert_eq!(finder.find("doc", ".sty", "tex/"), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn kpathsea_path_values_are_split_into_trees() {
+        let v = "{{}/h/.texlive/texmf-config,/h/texmf,!!/usr/local/share/texmf,!!/usr/share/texlive/texmf-dist}\n";
+        assert_eq!(
+            kpse_path_entries(v),
+            vec![
+                (false, "/h/.texlive/texmf-config".to_string()),
+                (false, "/h/texmf".to_string()),
+                (true, "/usr/local/share/texmf".to_string()),
+                (true, "/usr/share/texlive/texmf-dist".to_string()),
+            ]
+        );
     }
 
     #[test]

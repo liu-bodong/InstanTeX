@@ -26,6 +26,7 @@ What works today:
 - `\write18` as pdflatex runs it by default (restricted: only TeX Live's `shell_escape_commands`, without a shell), so `.eps` figures are converted by `repstopdf`
 - `--synctex`: writes `FILE.synctex.gz` in pdfTeX's format, for the `synctex` tool and PDF viewers
 - `--file-line-error` (errors start with `file:line:`, as with TeX Live's `-file-line-error`) and the `max_print_line` environment variable (wrap width of the log and terminal)
+- TeX's capacities as TeX Live sets them (input stack, grouping levels, expansion depth, parameter and save stacks, semantic nest, main memory), so a macro that never stops expanding ends in a fraction of a second with `TeX capacity exceeded`, as with pdflatex, instead of filling memory
 - file access as in TeX Live: `openout_any` (default `p`: no absolute paths outside `TEXMFOUTPUT`, no `..`, no dot files) and `openin_any` (default `a`) limit the files a document may write and read
 
 Not done yet:
@@ -50,6 +51,7 @@ Not done yet:
 | `alignerr` | error recovery in alignments |
 | `errors` | about 60 error paths with TeX's help texts, runaway arguments, `\errmessage`/`\errhelp` |
 | `pageerr` | page builder, `\vsplit` and output routine errors |
+| `capacity-*` | `TeX capacity exceeded` for grouping levels, the input stack and expansion depth |
 | `restores` | `\tracingrestores` for every kind of equivalent |
 
 The `etex-*` tests compare against `pdftex -ini -etex` (with `ETEX=1`, as `tests/golden/run.sh` does): `etex-expr`, `etex-groups`, `etex-ifs`, `etex-scan` (`\scantokens`, `\everyeof`, penalty arrays, font codes), `etex-prim` (`\pdfprimitive`), `etex-middle`, `etex-discards`, `etex-fonts` (`\letterspacefont`, `\pdfcopyfont`), `etex-assigns` (`\tracingassigns`), `etex-lastlinefit` and `etex-pdfrefs` (`\pdffontobjnum`, `\pdfpageref`, `\pdfxformname`, article threads, links and destinations). Every other test also runs in extended mode and must match there too.
@@ -99,7 +101,7 @@ instantex [--ini] [--etex] [--fmt NAME | --latex] [--jobname NAME] [--watch | --
 
 `hashes` has one hash per page of how the page looks, so a viewer can redraw only the pages that changed. On `tests/latex/bench.tex` (19 pages), an edit shows in the preview about 30 ms after `compile`, wherever it is, and the run ends 45 to 130 ms after it (copying and the preview cost a run that starts near the beginning more than the 81 ms of a one-shot run). On MyLeaf's 7-page ICML 2027 example paper, the preview takes 40 to 70 ms and a one-shot run about 215 ms. The copies take about 15 MB each; the engine keeps 16 of them, spread over the document. `tests/latex/serve.sh` checks that the outputs equal a one-shot run's. Formats, snapshots, font programs, the file index and the font-map index are cached in `$INSTANTEX_CACHE`, else `$XDG_CACHE_HOME/instantex`, else `~/.cache/instantex`.
 
-This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation (its `ls-R` databases).
+This runs `\input plain \input FILE` and writes `FILE.pdf` and `FILE.log`. `--etex` enters e-TeX's extended mode with pdfTeX's primitives and pdfTeX's default page setup, as `pdftex` does. Fonts and inputs are found through an existing TeX Live installation, in the same trees and order as kpathsea: its `ls-R` databases, and on disk in the trees kpathsea searches without one, such as `TEXMFHOME` (`~/texmf`, or `~/Library/texmf` on macOS) for your own packages.
 
 ## Layout
 

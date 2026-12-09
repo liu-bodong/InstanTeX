@@ -72,6 +72,44 @@ pub struct GroupData {
     pub saved: Vec<i32>,
 }
 
+/// TeX's capacities, as web2c's `texmf.cnf` sets them for pdflatex. TeX
+/// stops with "TeX capacity exceeded" when a document needs more, which in
+/// practice means a macro that never stops expanding.
+pub mod capacity {
+    /// `stack_size`: simultaneous input sources.
+    pub const STACK_SIZE: usize = 10000;
+    /// `param_size`: simultaneous macro parameters.
+    pub const PARAM_SIZE: usize = 20000;
+    /// `save_size`: values saved outside the current group.
+    pub const SAVE_SIZE: usize = 200000;
+    /// `nest_size`: simultaneous semantic levels.
+    pub const NEST_SIZE: usize = 1000;
+    /// web2c's `max_quarterword`, the deepest group.
+    pub const GROUPING_LEVELS: u16 = 255;
+    /// web2c's `expand_depth`: nested calls of `expand`.
+    pub const EXPAND_DEPTH: u32 = 10000;
+    /// `main_memory`: words for tokens and nodes. InstanTeX keeps them in
+    /// growable lists, so it reports this capacity when a token list grows
+    /// past it or the engine's heap (`HEAP`) passes `MAX_HEAP`.
+    pub const MAIN_MEMORY: usize = 5000000;
+    /// The memory InstanTeX lets a document fill, far above what real
+    /// documents need, page snapshots of `--serve` included.
+    pub const MAX_HEAP: usize = 4 << 30;
+}
+
+thread_local! {
+    /// Bytes this thread holds on the heap, kept by the binary's allocator
+    /// (0 where nothing keeps it). Per thread, so counting costs no atomic
+    /// operations; the engine runs on one thread.
+    pub static HEAP: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes `n` bytes allocated (or freed, when negative) on this thread.
+#[inline]
+pub fn note_heap(n: isize) {
+    HEAP.with(|h| h.set(h.get().wrapping_add(n)));
+}
+
 #[derive(Clone)]
 pub struct Engine {
     /// The name pdfTeX's warnings give the program: pdflatex or pdftex.
@@ -167,6 +205,11 @@ pub struct Engine {
     pub history_errors: i32,
     pub deletions_allowed: bool,
     pub stop_requested: bool,
+    /// Nested calls of `expand` (web2c's `expand_depth_count`).
+    pub expand_depth: u32,
+    /// The selector put aside once a fatal error stopped the run, so the
+    /// errors met while the Rust calls unwind are not shown (TeX jumps out).
+    pub muted: Option<u8>,
     pub fatal: Option<String>,
     /// Whether this is INITEX (no format loaded): `\patterns` and `\dump` work.
     pub ini_version: bool,
@@ -363,6 +406,8 @@ impl Engine {
             format_ident: b" (INITEX)".to_vec(),
             deletions_allowed: true,
             stop_requested: false,
+            expand_depth: 0,
+            muted: None,
             fatal: None,
             finder,
             shipped: Vec::new(),
@@ -473,6 +518,9 @@ impl Engine {
 
     /// TeX's `final_cleanup` (§1335), minus the format dumping.
     pub fn final_cleanup(&mut self) {
+        if let Some(s) = self.muted.take() {
+            self.selector = s;
+        }
         while !self.input.is_empty() {
             if matches!(self.input.last(), Some(InputLevel::File(_))) {
                 self.input.pop();
@@ -483,11 +531,15 @@ impl Engine {
                 }
             }
         }
-        while self.open_parens > 0 {
+        // After a fatal error TeX jumps to `close_files_and_terminate`,
+        // without closing the files' parentheses or reporting open groups
+        // and conditionals.
+        let fatal = self.fatal.is_some();
+        while self.open_parens > 0 && !fatal {
             self.print(" )");
             self.open_parens -= 1;
         }
-        if self.cur_level > 1 {
+        if self.cur_level > 1 && !fatal {
             self.print_nl("(");
             self.print_esc("end occurred ");
             self.print("inside a group at level ");
@@ -497,7 +549,7 @@ impl Engine {
                 self.show_save_groups();
             }
         }
-        while let Some(c) = self.cond_stack.pop() {
+        while let Some(c) = self.cond_stack.pop().filter(|_| !fatal) {
             self.print_nl("(");
             self.print_esc("end occurred ");
             self.print("when ");
@@ -652,6 +704,12 @@ impl Engine {
     }
 
     pub fn new_save_level(&mut self, c: u8) {
+        if self.cur_level == capacity::GROUPING_LEVELS {
+            self.overflow("grouping levels", capacity::GROUPING_LEVELS as usize);
+        }
+        if self.save_stack.len() > capacity::SAVE_SIZE - 7 {
+            self.overflow("save size", capacity::SAVE_SIZE);
+        }
         self.save_stack.push(SaveEntry::Boundary { group: self.cur_group, saved_level: self.cur_level, line: self.line() });
         let line = self.line();
         self.groups.push(GroupData { code: c, save_index: self.save_stack.len() - 1, line, saved: Vec::new() });
@@ -740,6 +798,9 @@ impl Engine {
     // Semantic nest
 
     pub fn push_nest(&mut self) {
+        if self.nest.len() + 1 >= capacity::NEST_SIZE {
+            self.overflow("semantic nest size", capacity::NEST_SIZE);
+        }
         let line = self.line();
         let new = ListState { mode: self.cur_list.mode, list: Vec::with_capacity(16), prev_depth: self.cur_list.prev_depth, space_factor: self.cur_list.space_factor, clang: self.cur_list.clang, prev_graf: 0, mode_line: line, incompleat: None, delim_ptr: None };
         let old = std::mem::replace(&mut self.cur_list, new);
@@ -1099,6 +1160,10 @@ impl Engine {
     /// TeX's `print_err`, with TeX Live's `print_file_line` under `file_line_error`:
     /// the innermost input file and its line, or `! ` when no file is being read.
     pub fn print_err(&mut self, s: &str) {
+        if self.stop_requested && self.fatal.is_some() && self.muted.is_none() {
+            self.muted = Some(self.selector);
+            self.selector = NO_PRINT;
+        }
         let at = if self.file_line_error {
             self.input.iter().rev().find_map(|l| match l {
                 InputLevel::File(f) if !f.terminal && f.read.is_none() && f.pseudo.is_none() => Some((f.name.clone(), f.line)),
@@ -1170,6 +1235,33 @@ impl Engine {
         self.error();
         self.fatal = Some(s.to_string());
         self.stop_requested = true;
+    }
+
+    /// TeX's `overflow` (§94): the document needs more than one of TeX's
+    /// capacities (see `capacity`); the run stops.
+    #[cold]
+    #[inline(never)]
+    pub fn overflow(&mut self, s: &str, n: usize) {
+        if self.stop_requested {
+            return;
+        }
+        self.print_err("TeX capacity exceeded, sorry [");
+        self.print(s);
+        self.print_char(b'=');
+        self.print_int(n as i64);
+        self.print_char(b']');
+        self.help(&["If you really absolutely need more capacity,", "you can ask a wizard to enlarge me."]);
+        self.error();
+        self.fatal = Some(format!("TeX capacity exceeded ({s})"));
+        self.stop_requested = true;
+    }
+
+    /// Stops a run whose memory keeps growing, as TeX's fixed main memory does.
+    #[inline]
+    pub fn check_heap(&mut self) {
+        if HEAP.with(|h| h.get()) > capacity::MAX_HEAP as isize {
+            self.overflow("main memory size", capacity::MAIN_MEMORY);
+        }
     }
 
     /// TeX's `confusion` (§95): an internal consistency check failed.

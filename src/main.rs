@@ -55,7 +55,19 @@ struct Pristine {
     engine: Engine,
 }
 
+/// The engine's stack: TeX's own limits (`expansion depth` and the like)
+/// nest Rust calls deeper than a default thread allows. Only the pages used
+/// are committed.
+const STACK: usize = 1 << 30;
+
 fn main() {
+    let t = std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(real_main).expect("cannot start the engine thread");
+    if t.join().is_err() {
+        std::process::exit(3);
+    }
+}
+
+fn real_main() {
     let mut o = Opts { ini: false, pdf: true, quiet: false, etex: false, jobname: None, fmt: None, file: String::new(), use_cache: true, watch: false, serve: false, file_line_error: false, synctex: false };
     let mut file: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -307,7 +319,12 @@ fn start(o: &Opts, pristine: &mut Option<Pristine>) -> Result<Run, Outcome> {
     e.file_line_error = o.file_line_error;
     // What web2c's warnings call the program (`kpse_invocation_name`).
     e.invocation_name = if matches!(fmt.as_deref(), Some("pdflatex" | "latex")) { "pdflatex" } else { "pdftex" };
+    // `-synctex=1` sets `\synctex`, as in web2c; a document (or a preamble
+    // snapshot) that set it turns SyncTeX on too.
     if o.synctex {
+        e.eq.int[instantex::eqtb::int::SYNCTEX] = 1;
+    }
+    if e.eq.int[instantex::eqtb::int::SYNCTEX] != 0 && e.synctex.is_none() {
         e.synctex = Some(Default::default());
     }
     Ok(Run { e, t0, ini, etex, first, preamble_key })
@@ -585,8 +602,34 @@ fn preamble_cache(e: &Engine, fmt_path: &std::path::Path, file: &str, jobname: O
     Some(Cached::Miss(instantex::snapshot::Checkpoint { line, end, key, snap_path, deps_path }))
 }
 
+/// mimalloc, counting each thread's heap (`engine::HEAP`), so a document
+/// whose memory keeps growing stops with TeX's "capacity exceeded" instead
+/// of filling the machine.
+struct Counting;
+
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_heap(l.size() as isize);
+        unsafe { mimalloc::MiMalloc.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_heap(l.size() as isize);
+        unsafe { mimalloc::MiMalloc.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        note_heap(-(l.size() as isize));
+        unsafe { mimalloc::MiMalloc.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
+        note_heap(new as isize - l.size() as isize);
+        unsafe { mimalloc::MiMalloc.realloc(p, l, new) }
+    }
+}
+
+use instantex::engine::note_heap;
+
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: Counting = Counting;
 
 // ----------------------------------------------------------------------
 // --serve: a long-running engine for an editor, with page checkpoints.
